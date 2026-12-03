@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.FreeVpn" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#7AA7FA</item>
+        <item name="colorOnPrimary">#0B1A33</item>
+        <item name="colorPrimaryContainer">#243A5E</item>
+        <item name="colorOnPrimaryContainer">#DBE7FE</item>
+        <item name="colorSecondaryContainer">#243A5E</item>
+        <item name="colorOnSecondaryContainer">#DBE7FE</item>
+    </style>
+</resources>

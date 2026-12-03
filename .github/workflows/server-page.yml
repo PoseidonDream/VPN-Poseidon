@@ -1,0 +1,58 @@
+name: Server page
+
+# Every hour: make the phone server page (phone/make_server_page.py) from VPN
+# Gate's current list and publish it on GitHub Pages:
+# https://poseidondream.github.io/VPN-Poseidon/
+# Needs GitHub Pages switched on once: Settings > Pages > Source: GitHub Actions.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: server-page
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Is GitHub Pages switched on?
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/pages" > /dev/null 2>&1; then
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "on=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::GitHub Pages isn't switched on yet (Settings > Pages > Source: GitHub Actions). Nothing published."
+          fi
+
+      - name: Make the page
+        if: steps.pages.outputs.on == 'true'
+        run: |
+          sudo apt-get install -y -qq python3-tk > /dev/null
+          python3 -I phone/make_server_page.py site
+
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.pages.outputs.on == 'true'
+        with:
+          path: site
+
+      - id: deploy
+        if: steps.pages.outputs.on == 'true'
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="freevpn_blue">#2463EB</color>
+    <color name="freevpn_icon_background">#2463EB</color>
+
+    <style name="Theme.FreeVpn" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#2463EB</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#DBE7FE</item>
+        <item name="colorOnPrimaryContainer">#10203C</item>
+        <item name="colorSecondaryContainer">#DBE7FE</item>
+        <item name="colorOnSecondaryContainer">#10203C</item>
+    </style>
+
+    <style name="FreeVpn.SettingSwitch" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">12dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceTitleSmall</item>
+    </style>
+
+    <style name="FreeVpn.SettingTitle" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">20dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceTitleSmall</item>
+    </style>
+
+    <style name="FreeVpn.SettingText" parent="">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginBottom">4dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceBodySmall</item>
+        <item name="android:textColor">?android:attr/textColorSecondary</item>
+    </style>
+</resources>

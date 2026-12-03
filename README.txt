@@ -129,6 +129,15 @@ Tips
     look. The app starts in whichever one Windows is set to.
 
 
+ON YOUR PHONE
+-------------
+Android: there's a Free VPN app (with "Discord only" too). On your phone,
+download FreeVPN.apk from
+https://github.com/PoseidonDream/VPN-Poseidon/releases/latest
+iPhone: open https://poseidondream.github.io/VPN-Poseidon/ in Safari and follow
+the three steps (it uses the free "OpenVPN Connect" app).
+
+
 UPDATES
 -------
 Free VPN looks for a new version when it opens and twice a day while it
