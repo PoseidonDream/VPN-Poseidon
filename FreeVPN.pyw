@@ -49,7 +49,7 @@ if IS_WINDOWS:
     from ctypes import wintypes
 
 APP_NAME = "Free VPN"
-APP_VERSION = "1.4"
+APP_VERSION = "1.5"
 SERVER_LIST_URL = "https://www.vpngate.net/api/iphone/"
 VPNGATE_URL = "https://www.vpngate.net/en/"
 OPENVPN_DOWNLOAD_URL = "https://openvpn.net/community-downloads/"

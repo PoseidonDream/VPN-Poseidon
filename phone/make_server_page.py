@@ -117,6 +117,7 @@ h2 {{ font-size: 18px; margin: 0 0 8px; }}
 .muted, small {{ color: var(--muted); }}
 .card {{ background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin: 14px 0; }}
 .soft {{ background: var(--soft); color: var(--soft-text); border-color: transparent; }}
+a {{ color: var(--accent); }}
 .soft a {{ color: inherit; font-weight: 600; }}
 ol {{ margin: 0; padding-left: 22px; }}
 li + li {{ margin-top: 6px; }}
