@@ -12,21 +12,21 @@
         <item name="colorOnSecondaryContainer">#10203C</item>
     </style>
 
-    <style name="FreeVpn.SettingSwitch">
+    <style name="FreeVpn.SettingSwitch" parent="">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_marginTop">12dp</item>
         <item name="android:textAppearance">?attr/textAppearanceTitleSmall</item>
     </style>
 
-    <style name="FreeVpn.SettingTitle">
+    <style name="FreeVpn.SettingTitle" parent="">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_marginTop">20dp</item>
         <item name="android:textAppearance">?attr/textAppearanceTitleSmall</item>
     </style>
 
-    <style name="FreeVpn.SettingText">
+    <style name="FreeVpn.SettingText" parent="">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_marginBottom">4dp</item>
