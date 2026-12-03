@@ -1,31 +1,68 @@
 #!/bin/bash
 # Free VPN on an Android emulator (run by .github/workflows/build.yml).
-# Installs FreeVPN.apk, opens it, and checks that it starts without crashing
-# and loads the server list. Then it lets it connect to a real VPN Gate
-# server; that part depends on volunteers' servers, so it's reported but
-# doesn't fail the test. Screenshots and the log go to ./emulator-out.
+# Uses the app the way a person would (tapping on screen) and checks:
+#   * it starts without crashing and loads the server list;
+#   * it connects to a real VPN Gate server and the VPN comes up (reported, not
+#     failed, if volunteer servers are down: that's outside the app);
+#   * rebuilding the screen (dark mode) doesn't start a second connection;
+#   * "Discord only" without Discord explains instead of connecting;
+#   * the Settings screen opens from the menu;
+#   * Disconnect really stops the VPN.
+# Screenshots (also printed into the job log) and the log go to ./emulator-out.
 set -u
 PKG=io.github.poseidondream.freevpn
 ACT=de.blinkt.openvpn.freevpn.FreeVpnActivity
 OUT=emulator-out
 mkdir -p "$OUT"
 failed=0
+pass() { echo "PASS: $*"; }
+fail() { echo "FAIL: $*"; failed=1; }
+note() { echo "NOTE: $*"; }
 
 shot() {
   adb exec-out screencap -p > "$OUT/$1.png"
-  # A small copy, printed into the job log (artifacts aren't always easy to fetch).
   local im=""
   command -v magick > /dev/null && im="magick"
   [ -z "$im" ] && command -v convert > /dev/null && im="convert"
-  if [ -n "$im" ]; then
-    $im "$OUT/$1.png" -resize 360x "$OUT/$1-small.png" 2> /dev/null &&
-      { echo "::group::screenshot $1"; echo "SCREENSHOT-BEGIN $1"; base64 -w0 "$OUT/$1-small.png"; echo; echo "SCREENSHOT-END $1"; echo "::endgroup::"; }
+  if [ -n "$im" ] && $im "$OUT/$1.png" -resize 360x "$OUT/$1-small.png" 2> /dev/null; then
+    echo "::group::screenshot $1"; echo "SCREENSHOT-BEGIN $1"; base64 -w0 "$OUT/$1-small.png"; echo
+    echo "SCREENSHOT-END $1"; echo "::endgroup::"
   fi
 }
-log_has() { adb logcat -d -s FreeVPN:* AndroidRuntime:E 2>/dev/null | grep -q "$1"; }
-wait_for() {  # wait_for <seconds> <text in the log>
-  for _ in $(seq 1 "$1"); do log_has "$2" && return 0; sleep 1; done; return 1
+app_log() { adb logcat -d -s FreeVPN:* 2>/dev/null; }
+wait_for_log() {  # wait_for_log <seconds> <text>
+  for _ in $(seq 1 "$1"); do app_log | grep -q "$2" && return 0; sleep 1; done; return 1
 }
+screen() {  # the texts on screen right now, one per line
+  adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
+  adb pull /sdcard/ui.xml "$OUT/ui.xml" > /dev/null 2>&1
+  python3 - "$OUT/ui.xml" << 'EOF'
+import sys, xml.etree.ElementTree as ET
+for n in ET.parse(sys.argv[1]).iter("node"):
+    for key in ("text", "content-desc"):
+        if n.get(key): print(n.get(key))
+EOF
+}
+wait_for_text() {  # wait_for_text <seconds> <text on screen>
+  for _ in $(seq 1 "$1"); do screen | grep -qF "$2" && return 0; sleep 1; done; return 1
+}
+tap() {  # tap the first thing on screen whose text or description is exactly $1
+  adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
+  adb pull /sdcard/ui.xml "$OUT/ui.xml" > /dev/null 2>&1
+  local xy
+  xy=$(python3 - "$OUT/ui.xml" "$1" << 'EOF'
+import re, sys, xml.etree.ElementTree as ET
+for n in ET.parse(sys.argv[1]).iter("node"):
+    if sys.argv[2] in (n.get("text"), n.get("content-desc")):
+        x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds")))
+        print((x1 + x2) // 2, (y1 + y2) // 2)
+        break
+EOF
+)
+  if [ -n "$xy" ]; then adb shell input tap $xy; sleep 2; return 0; fi
+  note "couldn't find \"$1\" on screen"; return 1
+}
+tun_up() { adb shell ip addr show tun0 > /dev/null 2>&1; }
 
 echo "== can this machine reach VPN Gate's best servers at all? (TCP from the host)"
 python3 - << 'EOF' || true
@@ -57,48 +94,72 @@ EOF
 adb install -r FreeVPN.apk || { echo "FAIL: install"; exit 1; }
 # Answer Android's questions in advance, as a person would ("allow VPN", "allow notifications").
 adb shell appops set "$PKG" ACTIVATE_VPN allow
-adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS 2> /dev/null || true
+adb shell settings put global window_animation_scale 0 2> /dev/null || true
 adb logcat -c
 
-echo "== start the app, and ask it to connect as soon as the list is in"
+echo "== open the app, and ask it to connect as soon as the list is in"
 adb shell am start -W -n "$PKG/$ACT" --ez freevpn.connect_now true
-sleep 8
+if wait_for_log 90 "Server list loaded"; then pass "the server list loaded"; else fail "the server list didn't load"; fi
 shot 1-opened
 
-if wait_for 90 "Server list loaded"; then
-  echo "PASS: the server list loaded"
-else
-  echo "FAIL: the server list didn't load"; failed=1
-fi
-shot 2-list
-
-if wait_for 150 "Connected to"; then
-  echo "PASS: connected to a real VPN Gate server"
+connected=0
+if wait_for_log 150 "Connected to"; then
   sleep 3
-  shot 3-connected
-  adb shell ip addr show tun0 > "$OUT/tun0.txt" 2>&1 && echo "PASS: tun0 is up" || echo "NOTE: no tun0 shown"
+  if tun_up; then pass "connected to a real VPN Gate server, and the VPN is up (tun0)"; connected=1
+  else fail "the app says connected, but there's no VPN interface"; fi
 else
-  echo "NOTE: didn't connect within 150 s"
-  shot 3-not-connected
+  note "didn't connect within 150 s (see the log below: volunteer servers can be down)"
 fi
-echo "::group::Free VPN and VPN engine log (last 120 lines)"
-adb logcat -d 2>/dev/null | grep -E "FreeVPN|\(OpenVPN\)|LaunchVPN|VpnService|AndroidRuntime" | tail -120
-echo "::endgroup::"
+shot 2-connected
 
-echo "== dark mode and the settings screen"
+echo "== dark mode (Android rebuilds the screen)"
 adb shell "cmd uimode night yes" || true
-sleep 3
-shot 4-dark
-adb shell am start -n "$PKG/de.blinkt.openvpn.freevpn.FreeVpnSettingsActivity"
-sleep 4
-shot 5-settings
+sleep 5
+shot 3-dark
+starts=$(app_log | grep -c "Connecting to")
+if [ "$starts" -le 1 ]; then pass "no second connection when the screen was rebuilt"
+else fail "the app connected again after the screen was rebuilt ($starts connections)"; fi
 adb shell "cmd uimode night no" || true
+sleep 4
 
+echo "== Discord only, on a phone without Discord"
+if [ $connected = 1 ]; then
+  tap "Discord only"
+  if wait_for_text 8 "Discord isn't installed"; then pass "Discord only explains that Discord isn't installed"
+  else fail "no explanation when Discord isn't installed"; fi
+  shot 4-discord-only
+  tap "OK" || adb shell input keyevent 4
+  tap "Everything" || true
+fi
+
+echo "== Settings, from the menu"
+tap "More options" && tap "Settings"
+if wait_for_text 8 "Start with the phone"; then pass "the Settings screen opens from the menu"
+else fail "the Settings screen didn't open from the menu"; fi
+shot 5-settings
+adb shell input keyevent 4
+sleep 2
+
+echo "== Disconnect"
+if [ $connected = 1 ]; then
+  tap "Disconnect"
+  for _ in $(seq 1 20); do tun_up || break; sleep 1; done
+  if tun_up; then fail "the VPN is still up after Disconnect"
+  else pass "Disconnect stops the VPN"; fi
+  if wait_for_text 10 "Not connected"; then pass "the screen says Not connected"
+  else fail "the screen doesn't say Not connected"; fi
+  shot 6-disconnected
+fi
+
+echo "::group::Free VPN and VPN engine log (last 150 lines)"
+adb logcat -d 2> /dev/null | grep -E "FreeVPN|\(OpenVPN\)|AndroidRuntime" | tail -150
+echo "::endgroup::"
 adb logcat -d > "$OUT/logcat.txt"
 if grep -q "FATAL EXCEPTION" "$OUT/logcat.txt"; then
-  echo "FAIL: the app crashed:"; grep -A 25 "FATAL EXCEPTION" "$OUT/logcat.txt" | head -60; failed=1
+  fail "the app crashed:"; grep -A 25 "FATAL EXCEPTION" "$OUT/logcat.txt" | head -60
 else
-  echo "PASS: no crash"
+  pass "no crash"
 fi
-if adb shell pidof "$PKG" > /dev/null; then echo "PASS: still running"; else echo "FAIL: not running"; failed=1; fi
+if adb shell pidof "$PKG" > /dev/null; then pass "still running"; else fail "not running"; fi
 exit $failed
