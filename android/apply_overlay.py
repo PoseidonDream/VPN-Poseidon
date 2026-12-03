@@ -98,7 +98,7 @@ def main():
          '        android:icon="@mipmap/freevpn_launcher"\n'
          '        android:roundIcon="@mipmap/freevpn_launcher"\n'
          '        tools:replace="android:label,android:icon,android:roundIcon">', 1),
-        (r"^\s*</application>", ours.replace("\\", "\\\\"), 1),
+        (r"^\s*</application>", lambda _: ours, 1),      # (a function: ours is inserted as is)
         (r"^(\s*)<application ",
          r'\1<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n\1<application ', 1),
     ])

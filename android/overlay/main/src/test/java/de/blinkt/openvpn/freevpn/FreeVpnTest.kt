@@ -24,12 +24,14 @@ import org.robolectric.annotation.Config
 @Config(sdk = [Build.VERSION_CODES.O_MR1])
 class FreeVpnTest {
 
-    private fun sample(): String =
-        javaClass.getResourceAsStream("/freevpn/vpngate_sample.csv")!!.bufferedReader().readText()
+    private val servers by lazy {
+        VpnGate.parse(javaClass.getResourceAsStream("/freevpn/vpngate_sample.csv")!!.bufferedReader().readText())
+    }
+
+    private fun profileFor(discordOnly: Boolean) = FreeVpn.buildProfile(FreeVpn.buildConfig(servers), discordOnly)
 
     @Test
     fun parsesTheVpnGateList() {
-        val servers = VpnGate.parse(sample())
         assertEquals(8, servers.size)
         assertEquals(servers.sortedByDescending { it.score }, servers)
         for (s in servers) {
@@ -76,7 +78,6 @@ class FreeVpnTest {
 
     @Test
     fun oneProfileHoldsSeveralServers() {
-        val servers = VpnGate.parse(sample())
         val config = FreeVpn.buildConfig(servers)
         val remotes = config.lines().filter { it.startsWith("remote ") }
         assertEquals(FreeVpn.SERVERS_PER_PROFILE, remotes.size)
@@ -102,8 +103,7 @@ class FreeVpnTest {
 
     @Test
     fun discordOnlySendsOnlyDiscordThroughTheVpn() {
-        val servers = VpnGate.parse(sample())
-        val profile = FreeVpn.buildProfile(FreeVpn.buildConfig(servers), discordOnly = true)
+        val profile = profileFor(discordOnly = true)
         assertFalse(profile.mAllowedAppsVpnAreDisallowed)
         assertEquals(setOf(FreeVpn.DISCORD_PACKAGE), profile.mAllowedAppsVpn.toSet())
     }
@@ -111,8 +111,7 @@ class FreeVpnTest {
     @Test
     fun theEngineProcessFindsTheSavedProfile() {
         val context: Context = ApplicationProvider.getApplicationContext()
-        val servers = VpnGate.parse(sample())
-        val profile = FreeVpn.buildProfile(FreeVpn.buildConfig(servers), discordOnly = false)
+        val profile = profileFor(discordOnly = false)
         FreeVpn.install(context, profile, startWithPhone = true)
         assertEquals(profile.uuidString, FreeVpn.currentProfileId(context))
         assertTrue(Preferences.getDefaultSharedPreferences(context).getBoolean("restartvpnonboot", false))
@@ -138,7 +137,6 @@ class FreeVpnTest {
 
     @Test
     fun serversThatWorkedComeFirst() {
-        val servers = VpnGate.parse(sample())
         val last = servers.last()
         val ordered = FreeVpn.bestFirst(servers, listOf(last.key))
         assertEquals(last, ordered[0])

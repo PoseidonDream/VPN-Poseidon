@@ -19,6 +19,7 @@ The QR code needs the "segno" package; without it the page has no QR code.
 """
 import html
 import importlib.machinery
+import itertools
 import json
 import os
 import re
@@ -29,20 +30,16 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.path.join(HERE, os.pardir, "FreeVPN.pyw")
-REPO = "PoseidonDream/VPN-Poseidon"
-OWNER, NAME = REPO.split("/")
-SITE_URL = f"https://{OWNER.lower()}.github.io/{NAME}/"
-RELEASES_URL = f"https://github.com/{REPO}/releases/latest"
-APK_URL = f"https://github.com/{REPO}/releases/latest/download/FreeVPN.apk"
-EXE_URL = f"https://github.com/{REPO}/releases/latest/download/FreeVPN.exe"
-LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
-OPENVPN_CONNECT_URL = "https://apps.apple.com/app/openvpn-connect/id590379981"
-OPENVPN_WINDOWS_URL = "https://openvpn.net/community-downloads/"
-BEST_COUNT = 5
-MAX_SERVERS = 120
-
 app = importlib.machinery.SourceFileLoader("freevpn", APP).load_module()
 e = html.escape
+
+REPO = app.UPDATE_REPO
+SITE_URL = "https://{}.github.io/{}/".format(REPO.split("/")[0].lower(), REPO.split("/")[1])
+APK_URL = f"https://github.com/{REPO}/releases/latest/download/FreeVPN.apk"
+EXE_URL = f"https://github.com/{REPO}/releases/latest/download/FreeVPN.exe"
+OPENVPN_CONNECT_URL = "https://apps.apple.com/app/openvpn-connect/id590379981"
+BEST_COUNT = 5
+MAX_SERVERS = 120
 
 
 def slug(text):
@@ -59,7 +56,7 @@ def best_profile(servers):
     """One config with several servers (same certificates and settings), tried
     in order; server-poll-timeout makes the app move on after 10 seconds."""
     base = common_part(servers[0].config)
-    group = [s for s in servers if common_part(s.config) == base][:BEST_COUNT]
+    group = list(itertools.islice((s for s in servers if common_part(s.config) == base), BEST_COUNT))
     lines = []
     for line in base.splitlines():
         lines.append(line)
@@ -82,7 +79,7 @@ def latest_release(path=None):
             headers = {"Accept": "application/vnd.github+json", "User-Agent": "FreeVPN-site"}
             if os.environ.get("GITHUB_TOKEN"):
                 headers["Authorization"] = "Bearer " + os.environ["GITHUB_TOKEN"]
-            with urllib.request.urlopen(urllib.request.Request(LATEST_API, headers=headers), timeout=20) as r:
+            with urllib.request.urlopen(urllib.request.Request(app.UPDATE_API, headers=headers), timeout=20) as r:
                 data = json.load(r)
         apk = next((a for a in data.get("assets", []) if a.get("name") == "FreeVPN.apk"), None)
         return str(data.get("tag_name", "")), (int(apk["size"]) if apk else None)
@@ -102,6 +99,19 @@ def qr_svg(url):
                                                  omitsize=True)
 
 
+def best_servers(group, more=""):
+    """The iPhone "Best servers" button and what it is."""
+    where = e(", ".join(sorted({s.country for s in group})))
+    return ('<a class="button" href="ovpn/FreeVPN-Best.ovpn" download>Best servers (automatic)</a>\n'
+            f'    <p class="muted small">One profile with the {len(group)} best servers ({where}): if one '
+            f"doesn't answer, OpenVPN Connect tries the next.{more}</p>")
+
+
+def page(title, body, script, footer, head=""):
+    return PAGE.format(title=title, head=head, favicon=FAVICON, style=STYLE, body=body,
+                       vpngate=app.VPNGATE_URL, footer=footer, script=script)
+
+
 def make(out_dir, servers, updated, release=None):
     shutil.rmtree(out_dir, ignore_errors=True)
     os.makedirs(os.path.join(out_dir, "ovpn"))
@@ -119,14 +129,12 @@ def make(out_dir, servers, updated, release=None):
         used.add(name)
         with open(os.path.join(out_dir, "ovpn", name + ".ovpn"), "w", encoding="utf-8") as f:
             f.write(s.config)
-        ping = f"{s.ping} ms" if s.ping is not None else "—"
         rows.append(
             f'<li data-country="{e(s.country)}"><a href="ovpn/{name}.ovpn" download>'
             f'<span class="where"><b>{e(s.country)}</b><small>{e(s.host)} · {e(s.proto)}</small></span>'
-            f'<span class="nums"><b>{e(app.fmt_speed(s.speed_bps))}</b><small>{e(ping)} · {s.sessions} users</small></span>'
+            f'<span class="nums"><b>{e(app.fmt_speed(s.speed_bps))}</b><small>{e(app.fmt_ping(s.ping))} · {s.sessions} users</small></span>'
             f'<span class="get" aria-hidden="true">↓</span></a></li>')
     countries = sorted({s.country for s in servers}, key=str.lower)
-    best_where = ", ".join(sorted({s.country for s in best_group}))
 
     # The Android button: the APK of the latest release. A release without one
     # (the signing key wasn't set up) gets the releases page instead.
@@ -136,21 +144,31 @@ def make(out_dir, servers, updated, release=None):
         if size:
             apk_note = f"Version {e(tag.lstrip('v'))} · {round(size / 1e6)} MB · free, no account"
         else:
-            apk_url = RELEASES_URL
+            apk_url = app.RELEASES_PAGE
     qr = qr_svg(SITE_URL + "#android")
     qr_block = (f'<div class="qr"><div class="code">{qr}</div><p><b>On a computer?</b> Point your '
                 f"phone's camera at this code to open this page on your phone.</p></div>") if qr else ""
 
-    common = dict(style=STYLE, icon=ICON_SVG, favicon=FAVICON, updated=e(updated), count=len(servers),
-                  repo=REPO, site=SITE_URL, connect=OPENVPN_CONNECT_URL)
+    more = (f' Servers come and go, so download it again every few days, or <a href="servers.html">pick '
+            f"a server yourself</a> ({len(servers)} servers, refreshed every hour). On iPhone everything "
+            f"goes through the VPN: Discord only needs Android or Windows.")
     pages = {
-        "index.html": DOWNLOAD_PAGE.format(
-            **common, apk=apk_url, apk_note=apk_note, qr=qr_block, exe=EXE_URL,
-            openvpn=OPENVPN_WINDOWS_URL, best=len(best_group), best_where=e(best_where),
-            steps=STEPS, script=DOWNLOAD_SCRIPT),
-        "servers.html": SERVERS_PAGE.format(
-            **common, rows="\n".join(rows), best=len(best_group), best_where=e(best_where),
-            options="".join(f"<option>{e(c)}</option>" for c in countries), script=SERVERS_SCRIPT),
+        "index.html": page(
+            "Free VPN", head=DOWNLOAD_HEAD.format(site=SITE_URL), script=DOWNLOAD_SCRIPT,
+            body=DOWNLOAD_BODY.format(icon=icon("icon"), apk=apk_url, apk_note=apk_note, qr=qr_block,
+                                      steps=STEPS, connect=OPENVPN_CONNECT_URL,
+                                      best=best_servers(best_group, more), exe=EXE_URL,
+                                      openvpn=app.OPENVPN_DOWNLOAD_URL, repo=REPO),
+            footer=(f"Good for unblocking sites and hiding your IP; don't rely on it for anything sensitive.</p>\n"
+                    f'    <p>Free VPN is open source: <a href="https://github.com/{REPO}">github.com/{REPO}</a>.\n'
+                    f"      The Android app is built on OpenVPN for Android (GPLv2). Updated {e(updated)}.</p>")),
+        "servers.html": page(
+            "Free VPN servers", script=SERVERS_SCRIPT,
+            body=SERVERS_BODY.format(count=len(servers), updated=e(updated), connect=OPENVPN_CONNECT_URL,
+                                     best=best_servers(best_group), rows="\n".join(rows),
+                                     options="".join(f"<option>{e(c)}</option>" for c in countries)),
+            footer=("Every profile here has been through Free VPN's safety filter, which keeps only connection\n"
+                    f'      settings. Source: <a href="https://github.com/{REPO}">github.com/{REPO}</a></p>')),
     }
     for name, text in pages.items():
         with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
@@ -159,11 +177,17 @@ def make(out_dir, servers, updated, release=None):
 
 
 # The app's icon: the power symbol on blue (as in android/overlay ... freevpn_icon_foreground.xml).
-ICON_SVG = ('<svg class="icon" viewBox="0 0 108 108" aria-hidden="true"><rect width="108" height="108" '
-            'rx="26" fill="#2463EB"/><path d="M41.27,41.27 A18,18 0 1,0 66.73,41.27 M54,32 L54,51" '
-            'fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round"/></svg>')
-FAVICON = ("data:image/svg+xml," + ICON_SVG.replace('class="icon" ', 'xmlns="http://www.w3.org/2000/svg" ')
-           .replace('aria-hidden="true"', "").replace("#", "%23").replace('"', "'"))
+ICON_SHAPES = ("<rect width='108' height='108' rx='26' fill='#2463EB'/><path d='M41.27,41.27 "
+               "A18,18 0 1,0 66.73,41.27 M54,32 L54,51' fill='none' stroke='#fff' stroke-width='6' "
+               "stroke-linecap='round'/>")
+
+
+def icon(cls):
+    return f'<svg class="{cls}" viewBox="0 0 108 108" aria-hidden="true">{ICON_SHAPES}</svg>'
+
+
+FAVICON = ("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'>"
+           + ICON_SHAPES.replace("#", "%23") + "</svg>")
 
 STYLE = """
 :root {
@@ -264,7 +288,6 @@ ul.servers a { display: flex; align-items: center; gap: 12px; padding: 12px 2px;
 footer { margin-top: 18px; }
 """
 
-ICON_SMALL = ICON_SVG.replace('class="icon"', 'class="appicon"')
 STEPS = f"""
     <li><div class="mock dim" aria-hidden="true"><div class="bar"></div><div class="lines"><i></i><i></i><i></i><i></i><i></i></div>
         <div class="dialog"><b>File might be harmful</b>Do you want to download FreeVPN.apk anyway?
@@ -281,7 +304,7 @@ STEPS = f"""
       <b class="t">3. Allow it, once</b>Android asks first: tap <b>Settings</b>, switch on
       <b>Allow from this source</b>, then go back.</li>
     <li><div class="mock dim" aria-hidden="true"><div class="bar"></div><div class="lines"><i></i><i></i><i></i></div>
-        <div class="dialog center">{ICON_SMALL}<b>Free VPN</b>Do you want to install this app?
+        <div class="dialog center">{icon("appicon")}<b>Free VPN</b>Do you want to install this app?
         <div class="btns"><span>Cancel</span><span class="tap">Install</span></div></div></div>
       <b class="t">4. Install</b>Tap <b>Install</b>. If Google Play Protect asks, let it scan the app;
       if it warns, tap <b>More details</b>, then <b>Install anyway</b>.</li>
@@ -291,24 +314,39 @@ STEPS = f"""
       <b class="t">5. Connect</b>Open Free VPN and tap the round button. The first time, Android asks to
       allow a VPN: tap <b>OK</b>.</li>"""
 
-DOWNLOAD_PAGE = """<!doctype html>
+# Every page: the head, then the body, then the VPN Gate note and the page's own footer.
+PAGE = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Free VPN</title>
-<meta name="description" content="Free VPN for Android, iPhone and Windows: free public servers, everything or Discord only. No account, no sign-up, no payment.">
-<meta property="og:title" content="Free VPN">
-<meta property="og:description" content="Free VPN for Android, iPhone and Windows. Everything or Discord only. No account, no payment.">
-<meta property="og:image" content="{site}img/app-light.png">
-<meta property="og:url" content="{site}">
+<title>{title}</title>{head}
 <link rel="icon" href="{favicon}">
 <style>{style}</style>
 </head>
 <body>
 <main>
-  <header>{icon}<div><h1>Free VPN</h1>
+{body}
+  <footer class="muted small">
+    <p>Servers come from <a href="{vpngate}">VPN Gate</a>, a free research project at
+      the University of Tsukuba; volunteers run them and keep connection logs for at least 2 weeks.
+      {footer}
+  </footer>
+</main>
+<script>{script}</script>
+</body>
+</html>
+"""
+
+DOWNLOAD_HEAD = """
+<meta name="description" content="Free VPN for Android, iPhone and Windows: free public servers, everything or Discord only. No account, no sign-up, no payment.">
+<meta property="og:title" content="Free VPN">
+<meta property="og:description" content="Free VPN for Android, iPhone and Windows. Everything or Discord only. No account, no payment.">
+<meta property="og:image" content="{site}img/app-light.png">
+<meta property="og:url" content="{site}">"""
+
+DOWNLOAD_BODY = """  <header>{icon}<div><h1>Free VPN</h1>
     <div class="muted">Free public servers, for everything or just Discord. No account, no sign-up, no payment.</div></div></header>
 
   <div id="platforms">
@@ -344,11 +382,7 @@ DOWNLOAD_PAGE = """<!doctype html>
       <li>Tap the download (or open it from the Files app, in Downloads), choose
         <b>Share → OpenVPN</b>, then <b>Add</b> and <b>Connect</b>.</li>
     </ol>
-    <a class="button" href="ovpn/FreeVPN-Best.ovpn" download>Best servers (automatic)</a>
-    <p class="muted small">One profile with the {best} best servers ({best_where}): if one doesn't
-      answer, OpenVPN Connect tries the next. Servers come and go, so download it again every few
-      days, or <a href="servers.html">pick a server yourself</a> ({count} servers, refreshed every hour).
-      On iPhone everything goes through the VPN: Discord only needs Android or Windows.</p>
+    {best}
   </section>
 
   <section class="card" id="windows">
@@ -361,18 +395,6 @@ DOWNLOAD_PAGE = """<!doctype html>
       <a href="https://github.com/{repo}/blob/main/README.txt">README.txt</a>.</p>
   </section>
   </div>
-
-  <footer class="muted small">
-    <p>Servers come from <a href="https://www.vpngate.net/en/">VPN Gate</a>, a free research project at
-      the University of Tsukuba; volunteers run them and keep connection logs for at least 2 weeks.
-      Good for unblocking sites and hiding your IP; don't rely on it for anything sensitive.</p>
-    <p>Free VPN is open source: <a href="https://github.com/{repo}">github.com/{repo}</a>.
-      The Android app is built on OpenVPN for Android (GPLv2). Updated {updated}.</p>
-  </footer>
-</main>
-<script>{script}</script>
-</body>
-</html>
 """
 
 # Put the card for the visitor's own device first, and mark it.
@@ -390,28 +412,14 @@ DOWNLOAD_SCRIPT = """
 })();
 """
 
-SERVERS_PAGE = """<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>Free VPN servers</title>
-<link rel="icon" href="{favicon}">
-<style>{style}</style>
-</head>
-<body>
-<main>
-  <a class="back" href="./">← Free VPN</a>
+SERVERS_BODY = """  <a class="back" href="./">← Free VPN</a>
   <h1>Free VPN servers</h1>
   <div class="muted">{count} free servers · updated {updated} · refreshed every hour</div>
 
   <section class="card">
     <p>For <a href="{connect}">OpenVPN Connect</a> on iPhone: tap a server and allow the download,
       then open it, choose <b>Share → OpenVPN</b>, then <b>Add</b> and <b>Connect</b>.</p>
-    <a class="button" href="ovpn/FreeVPN-Best.ovpn" download>Best servers (automatic)</a>
-    <p class="muted small">One profile with the {best} best servers ({best_where}): if one doesn't
-      answer, OpenVPN Connect tries the next.</p>
+    {best}
   </section>
 
   <section class="card">
@@ -421,17 +429,6 @@ SERVERS_PAGE = """<!doctype html>
 {rows}
     </ul>
   </section>
-
-  <footer class="muted small">
-    <p>Servers come from <a href="https://www.vpngate.net/en/">VPN Gate</a>, a free research project at
-      the University of Tsukuba; volunteers run them and keep connection logs for at least 2 weeks.
-      Every profile here has been through Free VPN's safety filter, which keeps only connection
-      settings. Source: <a href="https://github.com/{repo}">github.com/{repo}</a></p>
-  </footer>
-</main>
-<script>{script}</script>
-</body>
-</html>
 """
 
 SERVERS_SCRIPT = """

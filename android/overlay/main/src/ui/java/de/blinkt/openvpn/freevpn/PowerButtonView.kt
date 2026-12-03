@@ -24,6 +24,7 @@ class PowerButtonView @JvmOverloads constructor(
 
     var kind: Kind = Kind.IDLE
         set(value) {
+            if (field == value) return      // (restarting the spinner would make it jump)
             field = value
             if (value == Kind.BUSY) spinner.start() else spinner.cancel()
             contentDescription = when (value) {

@@ -21,9 +21,8 @@ note() { echo "NOTE: $*"; }
 
 shot() {
   adb exec-out screencap -p > "$OUT/$1.png"
-  local im=""
-  command -v magick > /dev/null && im="magick"
-  [ -z "$im" ] && command -v convert > /dev/null && im="convert"
+  local im
+  im=$(command -v magick || command -v convert)
   if [ -n "$im" ] && $im "$OUT/$1.png" -resize 360x "$OUT/$1-small.png" 2> /dev/null; then
     echo "::group::screenshot $1"; echo "SCREENSHOT-BEGIN $1"; base64 -w0 "$OUT/$1-small.png"; echo
     echo "SCREENSHOT-END $1"; echo "::endgroup::"
@@ -33,9 +32,12 @@ app_log() { adb logcat -d -s FreeVPN:* 2>/dev/null; }
 wait_for_log() {  # wait_for_log <seconds> <text>
   for _ in $(seq 1 "$1"); do app_log | grep -q "$2" && return 0; sleep 1; done; return 1
 }
-screen() {  # the texts on screen right now, one per line
+dump_ui() {  # what's on screen now, as $OUT/ui.xml
   adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
   adb pull /sdcard/ui.xml "$OUT/ui.xml" > /dev/null 2>&1
+}
+screen() {  # the texts on screen right now, one per line
+  dump_ui
   python3 - "$OUT/ui.xml" << 'EOF'
 import sys, xml.etree.ElementTree as ET
 for n in ET.parse(sys.argv[1]).iter("node"):
@@ -47,8 +49,7 @@ wait_for_text() {  # wait_for_text <seconds> <text on screen>
   for _ in $(seq 1 "$1"); do screen | grep -qF "$2" && return 0; sleep 1; done; return 1
 }
 tap() {  # tap the first thing on screen whose text or description is exactly $1
-  adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
-  adb pull /sdcard/ui.xml "$OUT/ui.xml" > /dev/null 2>&1
+  dump_ui
   local xy
   xy=$(python3 - "$OUT/ui.xml" "$1" << 'EOF'
 import re, sys, xml.etree.ElementTree as ET
@@ -124,7 +125,7 @@ adb shell "cmd uimode night yes" || true
 sleep 5
 shot 3-dark
 starts=$(app_log | grep -c "Connecting to")
-if [ "$starts" -le 1 ]; then pass "no second connection when the screen was rebuilt"
+if [ "$starts" -eq 1 ]; then pass "no second connection when the screen was rebuilt"
 else fail "the app connected again after the screen was rebuilt ($starts connections)"; fi
 adb shell "cmd uimode night no" || true
 sleep 4
@@ -137,7 +138,7 @@ if [ $connected = 1 ]; then
   shot 4-discord-only
   tap "OK" || adb shell input keyevent 4
   starts=$(app_log | grep -c "Connecting to")
-  if [ "$starts" -le 1 ] && tun_up; then pass "without Discord, the VPN stays on as it was (no reconnect)"
+  if [ "$starts" -eq 1 ] && tun_up; then pass "without Discord, the VPN stays on as it was (no reconnect)"
   else fail "choosing Discord only without Discord changed the connection"; fi
 fi
 
@@ -160,10 +161,10 @@ if [ $connected = 1 ]; then
   shot 6-disconnected
 fi
 
-echo "::group::Free VPN and VPN engine log (last 150 lines, without the engine's list of options)"
-adb logcat -d 2> /dev/null | grep -E "FreeVPN|\(OpenVPN\)|AndroidRuntime" | grep -vE "FreeVPN-engine:   " | tail -150
-echo "::endgroup::"
 adb logcat -d > "$OUT/logcat.txt"
+echo "::group::Free VPN and VPN engine log (last 150 lines, without the engine's list of options)"
+grep -E "FreeVPN|\(OpenVPN\)|AndroidRuntime" "$OUT/logcat.txt" | grep -vE "FreeVPN-engine:   " | tail -150
+echo "::endgroup::"
 # Only Free VPN's own processes (the test's screen reader, uiautomator, can crash by itself).
 if grep -A 2 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "Process: $PKG"; then
   fail "the app crashed:"; grep -B 2 -A 25 "Process: $PKG" "$OUT/logcat.txt" | head -60

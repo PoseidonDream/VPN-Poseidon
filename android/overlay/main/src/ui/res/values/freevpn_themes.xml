@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="freevpn_blue">#2463EB</color>
     <color name="freevpn_icon_background">#2463EB</color>
 
     <style name="Theme.FreeVpn" parent="Theme.Material3.DayNight.NoActionBar">

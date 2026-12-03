@@ -7,6 +7,7 @@ package de.blinkt.openvpn.freevpn
 import android.content.Context
 import android.util.Base64
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -18,15 +19,16 @@ data class VpnGateServer(
     val ping: Int?,
     val speedBps: Long,
     val country: String,
-    val countryCode: String,
     val sessions: Int,
-    val uptimeMs: Long,
     val config: String,
     val proto: String,       // "TCP" or "UDP"
     val remoteHost: String,  // the address in the config's "remote" line
     val port: Int,
 ) {
     val key: String get() = "$host|$ip"
+
+    /** Is [address] this server (its listed address, or the one in its config)? */
+    fun hasAddress(address: String): Boolean = address == ip || address == remoteHost
 }
 
 /**
@@ -63,6 +65,7 @@ object VpnGate {
     private val OPTION_VALUE = Regex("^[A-Za-z0-9._:\\- ]*$")
     private val BLOCK_LINE = Regex("^[A-Za-z0-9+/=\\- ]+$")
     private val DEVICE = Regex("^(tun|tap)\\d*$")
+    private val SPACES = Regex("\\s+")
 
     class BadConfig(message: String) : Exception(message)
 
@@ -100,7 +103,7 @@ object VpnGate {
                 continue
             }
             val name = line.substringBefore(" ")
-            val value = line.substringAfter(" ", "").split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val value = line.substringAfter(" ", "").split(SPACES).filter { it.isNotEmpty() }
                 .joinToString(" ")
             if (name !in ALLOWED_OPTIONS || !OPTION_VALUE.matches(value)) continue
             if (name == "dev" && !DEVICE.matches(value)) continue
@@ -178,9 +181,7 @@ object VpnGate {
                 ping = col(row, "Ping").toDoubleOrNull()?.toInt(),
                 speedBps = col(row, "Speed").toDoubleOrNull()?.toLong() ?: 0L,
                 country = cleanCountry(col(row, "CountryLong")),
-                countryCode = col(row, "CountryShort"),
                 sessions = col(row, "NumVpnSessions").toDoubleOrNull()?.toInt() ?: 0,
-                uptimeMs = col(row, "Uptime").toDoubleOrNull()?.toLong() ?: 0L,
                 config = config, proto = proto, remoteHost = remoteHost, port = port,
             ))
         }
@@ -202,16 +203,22 @@ object VpnGate {
         }
     }
 
-    fun download(url: String): String {
+    /** Download a small text (the server list, GitHub's answer about releases). */
+    fun download(url: String): String = get(url, readTimeoutMs = 30000) { input ->
+        val bytes = input.readBytes()
+        if (bytes.size > MAX_DOWNLOAD) throw BadConfig("The download was unexpectedly large.")
+        String(bytes, Charsets.UTF_8)
+    }
+
+    /** GET [url] and hand its body to [read]. Call off the main thread. */
+    fun <T> get(url: String, readTimeoutMs: Int, read: (InputStream) -> T): T {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 15000
-        conn.readTimeout = 30000
+        conn.readTimeout = readTimeoutMs
         conn.setRequestProperty("User-Agent", USER_AGENT)
         try {
             if (conn.responseCode != 200) throw BadConfig("HTTP ${conn.responseCode}")
-            val bytes = conn.inputStream.use { it.readBytes() }
-            if (bytes.size > MAX_DOWNLOAD) throw BadConfig("The download was unexpectedly large.")
-            return String(bytes, Charsets.UTF_8)
+            return conn.inputStream.use(read)
         } finally {
             conn.disconnect()
         }
