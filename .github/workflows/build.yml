@@ -36,7 +36,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install the build tool
-        run: python -m pip install pyinstaller==6.11.1
+        run: python -m pip install pyinstaller==6.11.1 segno==1.6.6
 
       - name: Build the stand-in for OpenVPN that the app tests talk to
         run: >
@@ -62,7 +62,7 @@ jobs:
       - name: Updates
         run: python -I -u tests\test_update.py "$env:RUNNER_TEMP\update" FreeVPN.pyw
 
-      - name: Phone server page
+      - name: Download site (download page, QR code, iPhone server list)
         run: python -I tests\test_server_page.py "$env:RUNNER_TEMP\serverpage"
 
       - name: The whole app (window, connecting, reconnecting, Discord-only, tray, closing)
@@ -241,4 +241,4 @@ jobs:
           fi
           gh release create "$tag" $files \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Free VPN $tag" \
-            --notes "**Windows:** download **FreeVPN.exe** (needs OpenVPN installed) or **FreeVPN.zip** (the Python version; see README.txt inside). **Android:** download **FreeVPN.apk** on your phone and open it. **iPhone:** see the server page linked in the README. **Already have Free VPN?** It offers this update by itself: tap or click *Update now*. (FreeVPN.pyw is the file the Windows Python version downloads when it updates.) Tested on Windows and Android before this release was made."
+            --notes "**Windows:** download **FreeVPN.exe** (needs OpenVPN installed) or **FreeVPN.zip** (the Python version; see README.txt inside). **Android:** open https://poseidondream.github.io/VPN-Poseidon/ on your phone and tap *Download for Android* (the page shows each install step), or download **FreeVPN.apk** below. **iPhone:** the same page has the steps. **Already have Free VPN?** It offers this update by itself: tap or click *Update now*. (FreeVPN.pyw is the file the Windows Python version downloads when it updates.) Tested on Windows and Android before this release was made."

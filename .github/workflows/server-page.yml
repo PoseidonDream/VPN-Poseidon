@@ -1,7 +1,8 @@
 name: Server page
 
-# Every hour: make the phone server page (phone/make_server_page.py) from VPN
-# Gate's current list and publish it on GitHub Pages:
+# Every hour: make Free VPN's download site (phone/make_server_page.py): the
+# download page for Android, iPhone and Windows, and the server list for iPhone
+# from VPN Gate's current list. Published on GitHub Pages:
 # https://poseidondream.github.io/VPN-Poseidon/
 # Needs GitHub Pages switched on once: Settings > Pages > Source: GitHub Actions.
 on:
@@ -42,10 +43,14 @@ jobs:
             echo "::notice::GitHub Pages isn't switched on yet (Settings > Pages > Source: GitHub Actions). Nothing published."
           fi
 
-      - name: Make the page
+      - name: Make the site
         if: steps.pages.outputs.on == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}   # to ask GitHub for the latest release's version and size
         run: |
           sudo apt-get install -y -qq python3-tk > /dev/null
+          sudo python3 -m pip install --quiet --break-system-packages segno==1.6.6 ||
+            echo "::warning::Couldn't install segno, so the page has no QR code this time."
           python3 -I phone/make_server_page.py site
 
       - uses: actions/upload-pages-artifact@v3

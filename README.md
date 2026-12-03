@@ -13,6 +13,11 @@ Free public VPN servers on Windows, Android and iPhone, either for everything or
 
 ## Download
 
+**Easiest:** open **[poseidondream.github.io/VPN-Poseidon](https://poseidondream.github.io/VPN-Poseidon/)**
+on your phone or computer. It shows the download for your device first, with a picture of
+each install step; on a computer, scan its QR code to open it on your phone. That's the
+link to share.
+
 ### Windows
 
 Open **[Releases](../../releases/latest)** and download one of these:
@@ -27,8 +32,10 @@ Windows, the icon next to the clock and troubleshooting.
 
 ### Android
 
-On your phone, download **[FreeVPN.apk](../../releases/latest/download/FreeVPN.apk)** and
-open it. Android asks once to allow installing apps from your browser; say yes. Then:
+On your phone, open the [download page](https://poseidondream.github.io/VPN-Poseidon/) and tap
+**Download for Android** (or download **[FreeVPN.apk](../../releases/latest/download/FreeVPN.apk)**
+here) and open it. Android asks once to allow installing apps from your browser; say yes. The
+page shows each step with a picture. Then:
 
 1. Open Free VPN and choose **Everything** or **Discord only**.
 2. Tap the round button. The first time, Android asks to allow a VPN: tap **OK**.
@@ -40,9 +47,9 @@ Details are in [android/README.md](android/README.md).
 ### iPhone
 
 Apple only lets paid developers install VPN apps, so on iPhone Free VPN uses the free,
-official **OpenVPN Connect** app with Free VPN's server page:
-**[poseidondream.github.io/VPN-Poseidon](https://poseidondream.github.io/VPN-Poseidon/)**.
-It's refreshed every hour; open it in Safari and follow the three steps at the top.
+official **OpenVPN Connect** app with Free VPN's server list: open
+**[poseidondream.github.io/VPN-Poseidon](https://poseidondream.github.io/VPN-Poseidon/)**
+in Safari and follow the three iPhone steps. The servers are refreshed every hour.
 On iPhone everything goes through the VPN (Discord-only needs Android or Windows).
 
 ## Features
@@ -65,9 +72,9 @@ logs for at least two weeks.
 ## For developers
 
 `FreeVPN.pyw` is the whole Windows app (Python standard library only). The Android app
-is in [`android/`](android/README.md) and the iPhone server page in `phone/`. The tests are in
+is in [`android/`](android/README.md) and the download site (GitHub Pages) in `phone/`. The tests are in
 [`tests/`](tests/README.md); GitHub runs them on Windows for every push
-(see `.github/workflows/windows.yml`). To release a new version, raise `APP_VERSION` in
+(see `.github/workflows/build.yml`). To release a new version, raise `APP_VERSION` in
 `FreeVPN.pyw` and merge it into `main`: once the Windows tests pass, GitHub publishes release
 `v<version>` with `FreeVPN.exe`, `FreeVPN.zip` and `FreeVPN.pyw`, and running copies of the
 app offer it as an update.
