@@ -62,6 +62,9 @@ jobs:
       - name: Updates
         run: python -I -u tests\test_update.py "$env:RUNNER_TEMP\update" FreeVPN.pyw
 
+      - name: Phone server page
+        run: python -I tests\test_server_page.py "$env:RUNNER_TEMP\serverpage"
+
       - name: The whole app (window, connecting, reconnecting, Discord-only, tray, closing)
         run: python -I -u tests\run_gui_test.py "$env:RUNNER_TEMP\guitest" FreeVPN.pyw win
 
@@ -108,7 +111,7 @@ jobs:
           java-version: "25"
           distribution: temurin
 
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
 
       - name: Signing key
         id: signing
