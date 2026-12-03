@@ -135,7 +135,10 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         updateNow.setOnClickListener { installUpdate() }
         findViewById<Button>(R.id.freevpn_update_later).setOnClickListener { updateCard.visibility = View.GONE }
 
-        autoConnectPending = settings.autoConnect || intent.getBooleanExtra(EXTRA_CONNECT_NOW, false)
+        // Connect by itself once per launch: not again when Android rebuilds the
+        // screen (rotation, dark mode), and never on top of a running VPN.
+        autoConnectPending = savedInstanceState == null &&
+            (settings.autoConnect || intent.getBooleanExtra(EXTRA_CONNECT_NOW, false))
         showState(ConnectionStatus.LEVEL_NOTCONNECTED, "")
         loadServers()
         if (settings.checkUpdates) checkUpdate(manual = false)
@@ -177,6 +180,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
                 Result.failure(e)
             }
             main.post {
+                if (isDestroyed) return@post      // the screen was rebuilt meanwhile
                 loading = false
                 result.onSuccess { (list, fresh) ->
                     servers = list
@@ -184,7 +188,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
                     Log.i(TAG, "Server list loaded: ${list.size} servers (fresh=$fresh)")
                     fillCountries()
                     showServers()
-                    if (autoConnectPending && !isActive()) {
+                    if (autoConnectPending && !isActive() && !VpnStatus.isVPNActive()) {
                         autoConnectPending = false
                         quickConnect()
                     }
@@ -386,6 +390,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         worker.execute {
             val found = try { Updater.check(app) } catch (e: Exception) { Log.w(TAG, "Update check: $e"); null }
             main.post {
+                if (isDestroyed) return@post
                 if (found != null) {
                     update = found
                     updateTitle.text = "Free VPN ${found.version} is available"
@@ -407,6 +412,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         worker.execute {
             val result = try { Result.success(Updater.download(app, found)) } catch (e: Exception) { Result.failure(e) }
             main.post {
+                if (isDestroyed) return@post
                 result.onSuccess { apk ->
                     updateTitle.text = "Free VPN ${found.version} is ready to install"
                     if (Updater.canInstall(this)) {
