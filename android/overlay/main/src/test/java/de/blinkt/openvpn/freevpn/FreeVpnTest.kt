@@ -8,6 +8,8 @@ import android.content.Context
 import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import de.blinkt.openvpn.R
+import de.blinkt.openvpn.core.Preferences
+import de.blinkt.openvpn.core.ProfileManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -104,6 +106,34 @@ class FreeVpnTest {
         val profile = FreeVpn.buildProfile(FreeVpn.buildConfig(servers), discordOnly = true)
         assertFalse(profile.mAllowedAppsVpnAreDisallowed)
         assertEquals(setOf(FreeVpn.DISCORD_PACKAGE), profile.mAllowedAppsVpn.toSet())
+    }
+
+    @Test
+    fun theEngineProcessFindsTheSavedProfile() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val servers = VpnGate.parse(sample())
+        val profile = FreeVpn.buildProfile(FreeVpn.buildConfig(servers), discordOnly = false)
+        FreeVpn.install(context, profile, startWithPhone = true)
+        assertEquals(profile.uuidString, FreeVpn.currentProfileId(context))
+        assertTrue(Preferences.getDefaultSharedPreferences(context).getBoolean("restartvpnonboot", false))
+
+        // The engine runs in another process, which starts with nothing in memory and reads
+        // from disk only. Forget everything here, then look the profile up the way it does.
+        forgetProfilesInMemory()
+        val found = ProfileManager.get(context, profile.uuidString, profile.mVersion, 0)
+        assertEquals(profile.uuidString, found?.uuidString)
+        assertEquals(5, found?.mConnections?.size)
+        // ... and at phone start ("Start with the phone").
+        forgetProfilesInMemory()
+        assertEquals(profile.uuidString, ProfileManager.getAlwaysOnVPN(context)?.uuidString)
+    }
+
+    private fun forgetProfilesInMemory() {
+        for (name in listOf("instance", "tmpprofile")) {
+            val field = ProfileManager::class.java.getDeclaredField(name)
+            field.isAccessible = true
+            field.set(null, null)
+        }
     }
 
     @Test

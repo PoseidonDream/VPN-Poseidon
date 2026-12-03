@@ -81,6 +81,22 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         Log.i(ENGINE_TAG, item.getString(applicationContext))
     }
 
+    /** Once the engine has the profile, it moves on from "starting" within a few seconds (to
+     *  "connecting to a server"). If it's still "starting" after this long, it never got going. */
+    private val startWatchdog = Runnable {
+        if (level == ConnectionStatus.LEVEL_START) {
+            Log.w(TAG, "The VPN engine didn't start")
+            level = ConnectionStatus.LEVEL_NOTCONNECTED
+            power.kind = PowerButtonView.Kind.ERROR
+            status.text = "Couldn't start the VPN"
+            detail.text = "Tap Quick Connect to try again."
+            action.text = getString(R.string.freevpn_quick_connect)
+            connectingTo = null
+            adapter.notifyDataSetChanged()
+            showInfo()
+        }
+    }
+
     private val tick = object : Runnable {
         override fun run() {
             showInfo()
@@ -179,6 +195,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     }
 
     override fun onDestroy() {
+        main.removeCallbacks(startWatchdog)
         VpnStatus.removeLogListener(engineLog)
         worker.shutdownNow()
         super.onDestroy()
@@ -282,6 +299,8 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
             Log.i(TAG, "Connecting to ${pool[0].host} (${pool[0].country}), discordOnly=${settings.discordOnly}")
             FreeVpn.start(this, profile)
             showState(ConnectionStatus.LEVEL_START, "")
+            main.removeCallbacks(startWatchdog)
+            main.postDelayed(startWatchdog, 30_000)
         } catch (e: Exception) {
             Log.e(TAG, "Couldn't start", e)
             status.text = "Couldn't connect"
@@ -341,6 +360,13 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
 
     private fun showState(newLevel: ConnectionStatus, message: String) {
         val wasConnected = level == ConnectionStatus.LEVEL_CONNECTED
+        // Time only the stretch spent "starting" (not, say, Android's "allow VPN" question).
+        if (newLevel != ConnectionStatus.LEVEL_START) {
+            main.removeCallbacks(startWatchdog)
+        } else if (level != ConnectionStatus.LEVEL_START) {
+            main.removeCallbacks(startWatchdog)
+            main.postDelayed(startWatchdog, 30_000)
+        }
         level = newLevel
         val where = { s: VpnGateServer? -> s?.country ?: "the VPN" }
         when (newLevel) {

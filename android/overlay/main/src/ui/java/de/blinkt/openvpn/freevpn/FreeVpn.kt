@@ -112,30 +112,37 @@ object FreeVpn {
         return profile
     }
 
-    /** Save the profile (replacing the previous Free VPN one) and set up start-with-phone. */
+    /**
+     * Save the profile and set up start-with-phone.
+     *
+     * It's saved as the engine's "temporary profile", the way the engine's own API for other
+     * apps does it: the engine's process (":openvpn") reads that one straight from its file every
+     * time it looks, while a normal profile must first show up in a list shared between the two
+     * processes through Android settings, which sometimes never arrives (the engine then gives up
+     * after 10 s with "Fetched VPN profile ((null))"). The boot and restart lookups find the
+     * temporary profile by its id too.
+     */
     fun install(context: Context, profile: VpnProfile, startWithPhone: Boolean) {
         val manager = ProfileManager.getInstance(context)
         for (old in manager.profiles.toList()) {
-            if (old.mName == PROFILE_NAME && old.uuidString != profile.uuidString) {
-                manager.removeProfile(context, old)
-            }
+            if (old.mName == PROFILE_NAME) manager.removeProfile(context, old)
         }
-        manager.addProfile(profile)
-        ProfileManager.saveProfile(context, profile)
-        manager.saveProfileList(context)
+        ProfileManager.setTemporaryProfile(context, profile)
         applyStartWithPhone(context, startWithPhone, profile.uuidString)
     }
 
     /** The engine starts the "always on" profile when the phone starts (and after an update). */
-    fun applyStartWithPhone(context: Context, enabled: Boolean, uuid: String? = currentProfile(context)?.uuidString) {
+    fun applyStartWithPhone(context: Context, enabled: Boolean, uuid: String? = currentProfileId(context)) {
         val prefs = Preferences.getDefaultSharedPreferences(context)
         val edit = prefs.edit().putBoolean("restartvpnonboot", enabled && uuid != null)
         if (uuid != null) edit.putString("alwaysOnVpn", uuid)
-        edit.apply()
+        // Written now, not later: the engine's process reads these at phone start.
+        edit.commit()
     }
 
-    fun currentProfile(context: Context): VpnProfile? =
-        ProfileManager.getInstance(context).profiles.firstOrNull { it.mName == PROFILE_NAME }
+    /** The id of the last profile Free VPN made (install() always records it). */
+    fun currentProfileId(context: Context): String? =
+        Preferences.getDefaultSharedPreferences(context).getString("alwaysOnVpn", null)
 
     /** Start the VPN. Android asks once for permission to set up a VPN. */
     fun start(context: Context, profile: VpnProfile) {
