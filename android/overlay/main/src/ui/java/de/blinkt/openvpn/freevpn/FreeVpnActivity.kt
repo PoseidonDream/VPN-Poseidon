@@ -15,7 +15,6 @@ import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
@@ -54,11 +53,15 @@ internal object Attempt {
     /** The address the engine is talking to (from its log). */
     @Volatile var remoteIp: String? = null
 
-    val server: VpnGateServer? get() = pool.firstOrNull()
-
     /** The server the engine is trying right now (it moves down the list when one doesn't answer). */
     val current: VpnGateServer?
-        get() = remoteIp?.let { ip -> pool.firstOrNull { it.ip == ip || it.remoteHost == ip } } ?: server
+        get() = remoteIp?.let { ip -> pool.firstOrNull { it.hasAddress(ip) } } ?: pool.firstOrNull()
+
+    /** Stop moving on to the next server (a new connection, or Disconnect). */
+    fun stopMovingOn() {
+        retrying = false
+        next = null
+    }
 }
 
 /** The server list, kept while the app runs, so a rebuilt screen doesn't download it again. */
@@ -71,10 +74,19 @@ internal object ServerList {
     val recent: Boolean
         get() = servers.isNotEmpty() && SystemClock.elapsedRealtime() - loadedAt < KEEP_MS
 
-    /** Look for an update once while the app runs (not every time the screen is rebuilt:
-     *  GitHub allows 60 looks an hour per address), and remember what was found. */
-    var updateChecked = false
-    var update: Update? = null
+    fun store(list: List<VpnGateServer>, fresh: Boolean) {
+        servers = list
+        this.fresh = fresh
+        loadedAt = SystemClock.elapsedRealtime()
+    }
+}
+
+/** Look for an update once while the app runs (not every time the screen is rebuilt: GitHub
+ *  allows 60 looks an hour per address), and remember what was found until it's installed or
+ *  put off ("Later"). The Settings screen's "Check now" fills it in too. */
+internal object UpdateCheck {
+    var done = false
+    var found: Update? = null
 }
 
 class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
@@ -89,6 +101,9 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         const val MAX_REFUSALS = 5
         /** "Attempting to establish TCP connection with [AF_INET]1.2.3.4:443", "UDPv4 link remote: [AF_INET]…" */
         private val REMOTE = Regex("(?:connection with|link remote:) \\[AF_INET6?\\]([0-9a-fA-F.:]+?)(?::\\d+)?$")
+        private val IPV4 = Regex("\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b")
+        /** How long the engine may stay "starting" (see startWatchdog). */
+        private const val START_TIMEOUT_MS = 30_000L
     }
 
     private lateinit var settings: FreeVpnSettings
@@ -103,8 +118,9 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     private var connectedSince = 0L
     private var autoConnectPending = false
     private var loading = false
-    private var update: Update? = null
     private var downloadedApk: File? = null
+    /** The servers that worked (★), read once per redraw of the list, not once per row. */
+    private var goodKeys: Set<String> = emptySet()
 
     private lateinit var power: PowerButtonView
     private lateinit var status: TextView
@@ -125,7 +141,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     private val engineLog = VpnStatus.LogListener { item ->
         val line = item.getString(applicationContext)
         Log.i(ENGINE_TAG, line)
-        REMOTE.find(line)?.let { Attempt.remoteIp = it.groupValues[1] }   // which server it's on
+        if ("AF_INET" in line) REMOTE.find(line)?.let { Attempt.remoteIp = it.groupValues[1] }   // which server it's on
     }
 
     /** True while the engine tells a new listener its current state (not news). */
@@ -136,13 +152,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     private val startWatchdog = Runnable {
         if (level == ConnectionStatus.LEVEL_START) {
             Log.w(TAG, "The VPN engine didn't start")
-            level = ConnectionStatus.LEVEL_NOTCONNECTED
-            power.kind = PowerButtonView.Kind.ERROR
-            status.text = "Couldn't start the VPN"
-            detail.text = "Tap Quick Connect to try again."
-            action.text = getString(R.string.freevpn_quick_connect)
-            adapter.notifyDataSetChanged()
-            showInfo()
+            showFailure("Couldn't start the VPN", "Tap Quick Connect to try again.")
         }
     }
 
@@ -220,7 +230,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         updateNow.setOnClickListener { installUpdate() }
         findViewById<Button>(R.id.freevpn_update_later).setOnClickListener {
             updateCard.visibility = View.GONE
-            ServerList.update = null      // until Free VPN is opened again
+            UpdateCheck.found = null      // until Free VPN is opened again
         }
 
         // Connect by itself once per launch, and never on top of a running VPN.
@@ -237,8 +247,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         replaying = false
         if (ServerList.recent) applyServers(ServerList.servers, ServerList.fresh) else loadServers()
         if (Attempt.next != null) main.postDelayed(startNext, 1000)   // rebuilt while moving on
-        ServerList.update?.let { showUpdate(it) }
-        if (settings.checkUpdates && !ServerList.updateChecked) checkUpdate(manual = false)
+        if (settings.checkUpdates && !UpdateCheck.done) checkUpdate()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -249,6 +258,8 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     override fun onResume() {
         super.onResume()
         main.post(tick)
+        // Found now, or with "Check now" in Settings.
+        UpdateCheck.found?.let { if (updateCard.visibility != View.VISIBLE) showUpdate(it) }
         val apk = downloadedApk
         if (apk != null && Updater.canInstall(this)) {   // came back from "allow installing"
             downloadedApk = null
@@ -284,59 +295,64 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         }
     }
 
+    /** Run [work] off the main thread, then [done] on it with the result. [done] runs even if
+     *  the screen was rebuilt meanwhile (to keep what was fetched): check [isDestroyed] before
+     *  touching the screen. */
+    private fun <T> inBackground(work: () -> T, done: (Result<T>) -> Unit) {
+        worker.execute {
+            val result = try { Result.success(work()) } catch (e: Exception) { Result.failure(e) }
+            main.post { done(result) }
+        }
+    }
+
     private fun loadServers() {
         if (loading) return
         loading = true
         listNote.text = "Loading…"
         val app = applicationContext
-        worker.execute {
-            val result = try {
-                Result.success(VpnGate.load(app))
-            } catch (e: Exception) {
-                Result.failure(e)
+        inBackground({ VpnGate.load(app) }) { result ->
+            loading = false
+            result.onSuccess { (list, fresh) ->
+                ServerList.store(list, fresh)       // a rebuilt screen uses it too
+                Log.i(TAG, "Server list loaded: ${list.size} servers (fresh=$fresh)")
             }
-            main.post {
-                if (isDestroyed) return@post      // the screen was rebuilt meanwhile
-                loading = false
-                result.onSuccess { (list, fresh) ->
-                    ServerList.servers = list
-                    ServerList.fresh = fresh
-                    ServerList.loadedAt = SystemClock.elapsedRealtime()
-                    Log.i(TAG, "Server list loaded: ${list.size} servers (fresh=$fresh)")
-                    applyServers(list, fresh)
-                }
-                result.onFailure { e ->
-                    listNote.text = "No server list"
-                    Log.w(TAG, "Server list failed: $e")
-                    if (servers.isEmpty()) {
-                        detail.text = "Couldn't load the server list. Check your internet, then tap ⋮ > Refresh."
-                    }
+            if (isDestroyed) return@inBackground
+            result.onSuccess { (list, fresh) -> applyServers(list, fresh) }
+            result.onFailure { e ->
+                listNote.text = "No server list"
+                Log.w(TAG, "Server list failed: $e")
+                if (servers.isEmpty()) {
+                    detail.text = "Couldn't load the server list. Check your internet, then tap ⋮ > Refresh."
                 }
             }
         }
     }
 
     private fun fillCountries() {
-        val counts = servers.groupingBy { it.country }.eachCount()
-        val labels = LinkedHashMap<String, String>()
-        labels[getString(R.string.freevpn_any_country)] = ""
-        for (country in counts.keys.sortedBy { it.lowercase() }) {
-            val n = counts[country] ?: 0
+        val any = getString(R.string.freevpn_any_country)
+        val labels = linkedMapOf(any to "")
+        for ((country, n) in servers.groupingBy { it.country }.eachCount().entries.sortedBy { it.key.lowercase() }) {
             labels["$country ($n)"] = country
         }
         countryLabels = labels
         location.setSimpleItems(labels.keys.toTypedArray())
         val wanted = labels.entries.firstOrNull { it.value == settings.country }?.key
-            ?: getString(R.string.freevpn_any_country)
-        if (labels.entries.none { it.value == settings.country }) settings.country = ""
-        location.setText(wanted, false)
+        if (wanted == null) settings.country = ""
+        location.setText(wanted ?: any, false)
     }
 
-    private fun filtered(): List<VpnGateServer> =
-        servers.filter { settings.country.isEmpty() || it.country == settings.country }
+    private fun filtered(): List<VpnGateServer> {
+        val country = settings.country
+        return if (country.isEmpty()) servers else servers.filter { it.country == country }
+    }
 
     private fun showServers() {
         shown = FreeVpn.bestFirst(filtered(), settings.goodServers)
+        redrawList()
+    }
+
+    private fun redrawList() {
+        goodKeys = settings.goodServers.toSet()
         adapter.notifyDataSetChanged()
     }
 
@@ -366,14 +382,9 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         autoConnectPending = false
         if (!retry) {
             Attempt.refused = 0
-            Attempt.retrying = false
-            Attempt.next = null
-            main.removeCallbacks(startNext)
+            stopMovingOn()
         }
-        if (settings.discordOnly && !isInstalled(FreeVpn.DISCORD_PACKAGE)) {
-            showDiscordMissing()
-            return
-        }
+        if (settings.discordOnly && discordMissing()) return
         try {
             val profile = FreeVpn.buildProfile(FreeVpn.buildConfig(pool), settings.discordOnly)
             FreeVpn.install(this, profile, settings.startWithPhone)
@@ -384,8 +395,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
             else Log.i(TAG, "Connecting to ${pool[0].host} (${pool[0].country}), discordOnly=${settings.discordOnly}")
             FreeVpn.start(this, profile)
             showState(ConnectionStatus.LEVEL_START, "")
-            main.removeCallbacks(startWatchdog)
-            main.postDelayed(startWatchdog, 30_000)
+            restartWatchdog()
         } catch (e: Exception) {
             Log.e(TAG, "Couldn't start", e)
             status.text = "Couldn't connect"
@@ -395,9 +405,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
 
     private fun disconnect() {
         Attempt.wanted = false
-        Attempt.retrying = false
-        Attempt.next = null
-        main.removeCallbacks(startNext)
+        stopMovingOn()
         status.text = "Disconnecting…"
         FreeVpn.stop(this) {
             // Nothing was running (say, between two servers): no "stopped" message will come.
@@ -405,18 +413,33 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         }
     }
 
-    private fun showDiscordMissing() {
+    private fun stopMovingOn() {
+        Attempt.stopMovingOn()
+        main.removeCallbacks(startNext)
+    }
+
+    private fun restartWatchdog() {
+        main.removeCallbacks(startWatchdog)
+        main.postDelayed(startWatchdog, START_TIMEOUT_MS)
+    }
+
+    /** True (after explaining) if Discord isn't on this phone. */
+    private fun discordMissing(): Boolean {
+        try {
+            packageManager.getPackageInfo(FreeVpn.DISCORD_PACKAGE, 0)
+            return false
+        } catch (e: PackageManager.NameNotFoundException) {}
         AlertDialog.Builder(this)
             .setTitle("Discord isn't installed")
             .setMessage("“Discord only” sends just the Discord app through the VPN, but it isn't on this phone. Install Discord, or use “Everything”.")
             .setPositiveButton(android.R.string.ok, null)
             .show()
+        return true
     }
 
     private fun setMode(discordOnly: Boolean) {
         if (discordOnly == settings.discordOnly) return
-        if (discordOnly && !isInstalled(FreeVpn.DISCORD_PACKAGE)) {
-            showDiscordMissing()
+        if (discordOnly && discordMissing()) {
             modeGroup.check(R.id.freevpn_mode_all)     // stay on Everything; nothing changes
             return
         }
@@ -427,12 +450,6 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         } else {
             showState(level, "")
         }
-    }
-
-    private fun isInstalled(pkg: String): Boolean = try {
-        packageManager.getPackageInfo(pkg, 0); true
-    } catch (e: PackageManager.NameNotFoundException) {
-        false
     }
 
     // ---- status from the VPN engine ---------------------------------------------
@@ -473,10 +490,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
             Attempt.wanted = false
             Attempt.retrying = true       // keep the explanation below on screen
             Log.i(TAG, "Giving up: the servers refused the connection")
-            showState(ConnectionStatus.LEVEL_NOTCONNECTED, "")
-            power.kind = PowerButtonView.Kind.ERROR
-            status.text = "Couldn't connect"
-            detail.text = "The servers refused the connection. Try another country, or try again later."
+            showFailure("Couldn't connect", "The servers refused the connection. Try another country, or try again later.")
             return true
         }
         Attempt.retrying = true
@@ -491,21 +505,24 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
 
     /** Which of our servers is the engine connected to? Its message names the server's address. */
     private fun serverIn(message: String): VpnGateServer? {
-        val addresses = Regex("\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b").findAll(message).map { it.value }.toSet()
-        return servers.firstOrNull { it.remoteHost in addresses || it.ip in addresses }
+        val addresses = IPV4.findAll(message).map { it.value }.toList()
+        return servers.firstOrNull { s -> addresses.any { s.hasAddress(it) } }
+    }
+
+    /** Not connected, with an explanation instead of the usual "Not connected". */
+    private fun showFailure(title: String, text: String) {
+        showState(ConnectionStatus.LEVEL_NOTCONNECTED, "")
+        power.kind = PowerButtonView.Kind.ERROR
+        status.text = title
+        detail.text = text
     }
 
     private fun showState(newLevel: ConnectionStatus, message: String) {
         val wasConnected = level == ConnectionStatus.LEVEL_CONNECTED
         // Time only the stretch spent "starting" (not, say, Android's "allow VPN" question).
-        if (newLevel != ConnectionStatus.LEVEL_START) {
-            main.removeCallbacks(startWatchdog)
-        } else if (level != ConnectionStatus.LEVEL_START) {
-            main.removeCallbacks(startWatchdog)
-            main.postDelayed(startWatchdog, 30_000)
-        }
+        if (newLevel != ConnectionStatus.LEVEL_START) main.removeCallbacks(startWatchdog)
+        else if (level != ConnectionStatus.LEVEL_START) restartWatchdog()
         level = newLevel
-        val where = { s: VpnGateServer? -> s?.country ?: "the VPN" }
         when (newLevel) {
             ConnectionStatus.LEVEL_CONNECTED -> {
                 val server = serverIn(message) ?: currentServer ?: Attempt.current
@@ -516,11 +533,12 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
                     showServers()
                     Log.i(TAG, "Connected to ${server.host} (${server.country})")
                 }
+                val where = server?.country ?: "the VPN"
                 power.kind = PowerButtonView.Kind.ON
                 status.text = "Connected"
                 detail.text = if (settings.discordOnly)
-                    "Only Discord goes through ${where(server)}. Everything else uses your normal connection."
-                else "Your internet goes through ${where(server)}."
+                    "Only Discord goes through $where. Everything else uses your normal connection."
+                else "Your internet goes through $where."
                 action.text = getString(R.string.freevpn_disconnect)
             }
             ConnectionStatus.LEVEL_START, ConnectionStatus.LEVEL_CONNECTING_NO_SERVER_REPLY_YET,
@@ -558,7 +576,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
                 connectedSince = 0L
             }
         }
-        adapter.notifyDataSetChanged()
+        redrawList()
         showInfo()
     }
 
@@ -577,63 +595,52 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     // ---- updates ------------------------------------------------------------------
 
     private fun showUpdate(found: Update) {
-        update = found
         updateTitle.text = "Free VPN ${found.version} is available"
         updateText.text = "Tap “Update now”, then confirm. Free VPN reconnects by itself if “Start with the phone” is on."
         updateNow.isEnabled = true
         updateCard.visibility = View.VISIBLE
     }
 
-    fun checkUpdate(manual: Boolean) {
+    private fun checkUpdate() {
         val app = applicationContext
-        ServerList.updateChecked = true
-        worker.execute {
-            val found = try { Updater.check(app) } catch (e: Exception) {
+        UpdateCheck.done = true
+        inBackground({ Updater.check(app) }) { result ->
+            result.onFailure { e ->
                 Log.w(TAG, "Update check: $e")
-                ServerList.updateChecked = false     // try again next time the screen opens
-                null
+                UpdateCheck.done = false     // try again next time the screen opens
             }
-            main.post {
-                if (found != null) ServerList.update = found
-                if (isDestroyed) return@post
-                if (found != null) {
-                    showUpdate(found)
-                } else if (manual) {
-                    Toast.makeText(this, "You have the newest version.", Toast.LENGTH_SHORT).show()
-                }
-            }
+            val found = result.getOrNull() ?: return@inBackground
+            UpdateCheck.found = found
+            if (!isDestroyed) showUpdate(found)
         }
     }
 
     private fun installUpdate() {
-        val found = update ?: return
+        val found = UpdateCheck.found ?: return
         updateNow.isEnabled = false
         updateTitle.text = "Downloading Free VPN ${found.version}…"
         val app = applicationContext
-        worker.execute {
-            val result = try { Result.success(Updater.download(app, found)) } catch (e: Exception) { Result.failure(e) }
-            main.post {
-                if (isDestroyed) return@post
-                result.onSuccess { apk ->
-                    updateTitle.text = "Free VPN ${found.version} is ready to install"
-                    if (Updater.canInstall(this)) {
-                        Updater.install(this, apk)
-                    } else {
-                        downloadedApk = apk
-                        AlertDialog.Builder(this)
-                            .setTitle("Allow Free VPN to install its update")
-                            .setMessage("Android asks once: on the next screen, switch on “Allow from this source”, then come back.")
-                            .setPositiveButton("Continue") { _, _ -> Updater.askPermission(this) }
-                            .setNegativeButton(android.R.string.cancel, null)
-                            .show()
-                    }
-                    updateNow.isEnabled = true
+        inBackground({ Updater.download(app, found) }) { result ->
+            if (isDestroyed) return@inBackground
+            result.onSuccess { apk ->
+                updateTitle.text = "Free VPN ${found.version} is ready to install"
+                if (Updater.canInstall(this)) {
+                    Updater.install(this, apk)
+                } else {
+                    downloadedApk = apk
+                    AlertDialog.Builder(this)
+                        .setTitle("Allow Free VPN to install its update")
+                        .setMessage("Android asks once: on the next screen, switch on “Allow from this source”, then come back.")
+                        .setPositiveButton("Continue") { _, _ -> Updater.askPermission(this) }
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show()
                 }
-                result.onFailure { e ->
-                    updateTitle.text = "The update couldn't be downloaded"
-                    updateText.text = "${e.message}. Try again later."
-                    updateNow.isEnabled = true
-                }
+                updateNow.isEnabled = true
+            }
+            result.onFailure { e ->
+                updateTitle.text = "The update couldn't be downloaded"
+                updateText.text = "${e.message}. Try again later."
+                updateNow.isEnabled = true
             }
         }
     }
@@ -655,13 +662,12 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
 
         override fun onBindViewHolder(row: Row, position: Int) {
             val s = shown[position]
-            val good = s.key in settings.goodServers
+            val good = s.key in goodKeys
             val connected = level == ConnectionStatus.LEVEL_CONNECTED && currentServer?.key == s.key
             row.country.text = if (connected) "${s.country} · connected" else s.country
             row.host.text = (if (good) "★ " else "") + "${s.host} · ${s.proto}"
             row.speed.text = formatSpeed(s.speedBps)
             row.ping.text = (s.ping?.let { "$it ms · " } ?: "") + "${s.sessions} users"
-            row.itemView.alpha = 1f
             row.itemView.setOnClickListener { connectTo(s) }
         }
     }

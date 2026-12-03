@@ -16,6 +16,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces its run that's still going (pushes to main all run).
+concurrency:
+  group: build-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   test-and-build:
     runs-on: windows-latest
@@ -226,10 +231,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(grep -m1 -oP '^APP_VERSION = "\K[^"]+' FreeVPN.pyw)
-          tag="v$version"
-          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
-            echo "::error::The tag is $GITHUB_REF_NAME but FreeVPN.pyw says version $version"; exit 1
-          fi
+          tag="v$version"     # (a pushed tag was already checked against it on Windows)
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "Release $tag already exists; nothing to publish."; exit 0
           fi

@@ -24,26 +24,28 @@ import de.blinkt.openvpn.core.ProfileManager
 import de.blinkt.openvpn.core.VpnStatus
 import de.blinkt.openvpn.core.keepVPNAlive
 import java.io.StringReader
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
 
 /** Settings that belong to Free VPN (not to the OpenVPN engine). */
 class FreeVpnSettings(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("freevpn", Context.MODE_PRIVATE)
 
-    var discordOnly: Boolean
-        get() = prefs.getBoolean("discord_only", false)
-        set(v) = prefs.edit().putBoolean("discord_only", v).apply()
+    /** An on/off setting, saved under [key]. */
+    private fun flag(key: String, default: Boolean) = object : ReadWriteProperty<Any?, Boolean> {
+        override fun getValue(thisRef: Any?, property: KProperty<*>) = prefs.getBoolean(key, default)
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: Boolean) {
+            prefs.edit().putBoolean(key, value).apply()
+        }
+    }
+
+    var discordOnly by flag("discord_only", false)
+    var startWithPhone by flag("start_with_phone", false)
+    var autoConnect by flag("auto_connect", false)
+    var checkUpdates by flag("check_updates", true)
     var country: String
         get() = prefs.getString("country", "") ?: ""
         set(v) = prefs.edit().putString("country", v).apply()
-    var startWithPhone: Boolean
-        get() = prefs.getBoolean("start_with_phone", false)
-        set(v) = prefs.edit().putBoolean("start_with_phone", v).apply()
-    var autoConnect: Boolean
-        get() = prefs.getBoolean("auto_connect", false)
-        set(v) = prefs.edit().putBoolean("auto_connect", v).apply()
-    var checkUpdates: Boolean
-        get() = prefs.getBoolean("check_updates", true)
-        set(v) = prefs.edit().putBoolean("check_updates", v).apply()
 
     /** Servers that worked, most recent first ("host|ip"). */
     var goodServers: List<String>
@@ -86,17 +88,14 @@ object FreeVpn {
     fun buildConfig(pool: List<VpnGateServer>): String {
         require(pool.isNotEmpty())
         val base = common(pool[0].config)
-        val servers = pool.filter { common(it.config) == base }.take(SERVERS_PER_PROFILE)
+        val remotes = pool.asSequence().filter { common(it.config) == base }.take(SERVERS_PER_PROFILE)
+            .map { "remote ${it.remoteHost} ${it.port} ${it.proto.lowercase()}" }.toList()
         val lines = ArrayList<String>()
         for (line in base.lines()) {
             lines.add(line)
-            if (line.startsWith("dev ")) {
-                for (s in servers) lines.add("remote ${s.remoteHost} ${s.port} ${s.proto.lowercase()}")
-            }
+            if (line.startsWith("dev ")) lines.addAll(remotes)
         }
-        if (lines.none { it.startsWith("remote ") }) {
-            for (s in servers) lines.add(0, "remote ${s.remoteHost} ${s.port} ${s.proto.lowercase()}")
-        }
+        if (lines.none { it.startsWith("remote ") }) lines.addAll(0, remotes)
         lines.add("connect-timeout $CONNECT_TIMEOUT_SECONDS")
         return lines.joinToString("\n") + "\n"
     }
@@ -134,10 +133,6 @@ object FreeVpn {
      * temporary profile by its id too.
      */
     fun install(context: Context, profile: VpnProfile, startWithPhone: Boolean) {
-        val manager = ProfileManager.getInstance(context)
-        for (old in manager.profiles.toList()) {
-            if (old.mName == PROFILE_NAME) manager.removeProfile(context, old)
-        }
         ProfileManager.setTemporaryProfile(context, profile)
         applyStartWithPhone(context, startWithPhone, profile.uuidString)
     }
@@ -167,7 +162,7 @@ object FreeVpn {
     }
 
     /** Stop the VPN (the engine runs in its own process; ask it through its service). */
-    fun stop(context: Context, done: (() -> Unit)? = null) {
+    fun stop(context: Context, done: () -> Unit) {
         val app = context.applicationContext
         ProfileManager.setConnectedVpnProfileDisconnected(app)
         // With "Start with the phone" on, the engine keeps a job that restarts the VPN if it
@@ -182,13 +177,13 @@ object FreeVpn {
                 }
                 if (!stopped && VpnStatus.isVPNActive()) forceStop(app)
                 try { app.unbindService(this) } catch (e: Exception) {}
-                done?.invoke()
+                done()
             }
             override fun onServiceDisconnected(name: ComponentName?) {}
         }
         val intent = Intent(app, OpenVPNService::class.java)
         intent.action = OpenVPNService.START_SERVICE
-        if (!app.bindService(intent, connection, Context.BIND_AUTO_CREATE)) done?.invoke()
+        if (!app.bindService(intent, connection, Context.BIND_AUTO_CREATE)) done()
     }
 
     /**

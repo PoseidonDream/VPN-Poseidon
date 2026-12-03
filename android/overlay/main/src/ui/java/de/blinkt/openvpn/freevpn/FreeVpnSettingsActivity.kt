@@ -54,6 +54,7 @@ class FreeVpnSettingsActivity : AppCompatActivity() {
                 main.post {
                     if (isDestroyed) return@post
                     button.isEnabled = true
+                    found.getOrNull()?.let { UpdateCheck.found = it }   // the main screen offers it
                     val text = found.fold(
                         { u -> if (u == null) "You have the newest version." else "Version ${u.version} is available: go back to update." },
                         { "Couldn't reach GitHub. Try again later." })

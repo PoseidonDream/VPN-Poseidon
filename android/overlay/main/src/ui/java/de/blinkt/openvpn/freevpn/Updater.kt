@@ -13,11 +13,9 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 
 /** A newer version found on GitHub. */
-data class Update(val version: String, val url: String, val size: Long, val page: String)
+data class Update(val version: String, val url: String, val size: Long)
 
 /**
  * Updates come from this project's GitHub releases (the same ones the Windows
@@ -28,7 +26,6 @@ object Updater {
     const val REPO = "PoseidonDream/VPN-Poseidon"
     const val API = "https://api.github.com/repos/$REPO/releases/latest"
     const val DOWNLOAD_PREFIX = "https://github.com/$REPO/releases/download/"
-    const val RELEASES_PAGE = "https://github.com/$REPO/releases/latest"
     const val ASSET = "FreeVPN.apk"
     private const val MAX_SIZE = 150L * 1024 * 1024
 
@@ -66,7 +63,7 @@ object Updater {
             if (asset.optString("name") != ASSET) continue
             val url = asset.optString("browser_download_url")
             if (!url.startsWith(DOWNLOAD_PREFIX)) return null      // only this project's releases
-            return Update(version, url, asset.optLong("size"), release.optString("html_url", RELEASES_PAGE))
+            return Update(version, url, asset.optLong("size"))
         }
         return null
     }
@@ -76,27 +73,18 @@ object Updater {
         val folder = File(context.cacheDir, "updates").apply { mkdirs() }
         folder.listFiles()?.forEach { it.delete() }
         val file = File(folder, "FreeVPN-${update.version}.apk")
-        val conn = URL(update.url).openConnection() as HttpURLConnection
-        conn.connectTimeout = 15000
-        conn.readTimeout = 60000
-        conn.instanceFollowRedirects = true
-        try {
-            if (conn.responseCode != 200) throw IllegalStateException("HTTP ${conn.responseCode}")
-            var total = 0L
-            conn.inputStream.use { input ->
-                file.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        total += n
-                        if (total > MAX_SIZE) throw IllegalStateException("The download was unexpectedly large.")
-                        output.write(buffer, 0, n)
-                    }
+        VpnGate.get(update.url, readTimeoutMs = 60000) { input ->
+            file.outputStream().use { output ->
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_SIZE) throw IllegalStateException("The download was unexpectedly large.")
+                    output.write(buffer, 0, n)
                 }
             }
-        } finally {
-            conn.disconnect()
         }
         if (update.size > 0 && file.length() != update.size) throw IllegalStateException("The download was incomplete.")
         val magic = file.inputStream().use { val b = ByteArray(2); it.read(b); b }
