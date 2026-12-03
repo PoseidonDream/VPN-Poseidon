@@ -35,6 +35,29 @@ import de.blinkt.openvpn.core.VpnStatus
 import java.io.File
 import java.util.concurrent.Executors
 
+/**
+ * The connection the person asked for. It's kept outside the screen so it carries on when
+ * Android rebuilds the screen (turning the phone, dark mode) in the middle of connecting.
+ */
+internal object Attempt {
+    /** Servers to try, best first; the first one is the one being tried. */
+    var pool: List<VpnGateServer> = emptyList()
+    /** True from Connect until Disconnect. */
+    var wanted = false
+    /** How many servers refused in a row. */
+    var refused = 0
+    /** Moving on to the next server; the last run's "stopped" messages are old news. */
+    var retrying = false
+    /** The address the engine is talking to (from its log). */
+    @Volatile var remoteIp: String? = null
+
+    val server: VpnGateServer? get() = pool.firstOrNull()
+
+    /** The server the engine is trying right now (it moves down the list when one doesn't answer). */
+    val current: VpnGateServer?
+        get() = remoteIp?.let { ip -> pool.firstOrNull { it.ip == ip || it.remoteHost == ip } } ?: server
+}
+
 class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
 
     companion object {
@@ -43,6 +66,10 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         /** Test hook: connect to the best server as soon as the list is in. */
         const val EXTRA_CONNECT_NOW = "freevpn.connect_now"
         private const val STATE_AUTO_CONNECT = "freevpn.auto_connect_pending"
+        /** Like the PC app: give up after this many servers refuse in a row. */
+        const val MAX_REFUSALS = 5
+        /** "Attempting to establish TCP connection with [AF_INET]1.2.3.4:443", "UDPv4 link remote: [AF_INET]…" */
+        private val REMOTE = Regex("(?:connection with|link remote:) \\[AF_INET6?\\]([0-9a-fA-F.:]+?)(?::\\d+)?$")
     }
 
     private lateinit var settings: FreeVpnSettings
@@ -55,7 +82,6 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     private var level: ConnectionStatus = ConnectionStatus.LEVEL_NOTCONNECTED
     private var currentServer: VpnGateServer? = null
     private var connectedSince = 0L
-    private var connectingTo: VpnGateServer? = null
     private var autoConnectPending = false
     private var loading = false
     private var update: Update? = null
@@ -78,8 +104,13 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     /** The engine writes its log to Android's log only in debug builds; while
      *  this screen is open, copy it there too (helps when something goes wrong). */
     private val engineLog = VpnStatus.LogListener { item ->
-        Log.i(ENGINE_TAG, item.getString(applicationContext))
+        val line = item.getString(applicationContext)
+        Log.i(ENGINE_TAG, line)
+        REMOTE.find(line)?.let { Attempt.remoteIp = it.groupValues[1] }   // which server it's on
     }
+
+    /** True while the engine tells a new listener its current state (not news). */
+    @Volatile private var replaying = false
 
     /** Once the engine has the profile, it moves on from "starting" within a few seconds (to
      *  "connecting to a server"). If it's still "starting" after this long, it never got going. */
@@ -91,7 +122,6 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
             status.text = "Couldn't start the VPN"
             detail.text = "Tap Quick Connect to try again."
             action.text = getString(R.string.freevpn_quick_connect)
-            connectingTo = null
             adapter.notifyDataSetChanged()
             showInfo()
         }
@@ -168,6 +198,9 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         Log.i(TAG, "Screen created (fresh=${savedInstanceState == null}, autoConnect=$autoConnectPending)")
         VpnStatus.addLogListener(engineLog)
         showState(ConnectionStatus.LEVEL_NOTCONNECTED, "")
+        replaying = true
+        VpnStatus.addStateListener(this)     // also tells us the current state right away
+        replaying = false
         loadServers()
         if (settings.checkUpdates) checkUpdate(manual = false)
     }
@@ -179,7 +212,6 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
 
     override fun onResume() {
         super.onResume()
-        VpnStatus.addStateListener(this)     // also tells us the current state right away
         main.post(tick)
         val apk = downloadedApk
         if (apk != null && Updater.canInstall(this)) {   // came back from "allow installing"
@@ -189,13 +221,13 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     }
 
     override fun onPause() {
-        VpnStatus.removeStateListener(this)
         main.removeCallbacks(tick)
         super.onPause()
     }
 
     override fun onDestroy() {
         main.removeCallbacks(startWatchdog)
+        VpnStatus.removeStateListener(this)
         VpnStatus.removeLogListener(engineLog)
         worker.shutdownNow()
         super.onDestroy()
@@ -286,8 +318,12 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         connect(listOf(server) + FreeVpn.bestFirst(filtered(), settings.goodServers).filter { it != server })
     }
 
-    private fun connect(pool: List<VpnGateServer>) {
+    private fun connect(pool: List<VpnGateServer>, retry: Boolean = false) {
         autoConnectPending = false
+        if (!retry) {
+            Attempt.refused = 0
+            Attempt.retrying = false
+        }
         if (settings.discordOnly && !isInstalled(FreeVpn.DISCORD_PACKAGE)) {
             showDiscordMissing()
             return
@@ -295,8 +331,11 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         try {
             val profile = FreeVpn.buildProfile(FreeVpn.buildConfig(pool), settings.discordOnly)
             FreeVpn.install(this, profile, settings.startWithPhone)
-            connectingTo = pool[0]
-            Log.i(TAG, "Connecting to ${pool[0].host} (${pool[0].country}), discordOnly=${settings.discordOnly}")
+            Attempt.pool = pool
+            Attempt.wanted = true
+            Attempt.remoteIp = null
+            if (retry) Log.i(TAG, "Trying the next server: ${pool[0].host} (${pool[0].country})")
+            else Log.i(TAG, "Connecting to ${pool[0].host} (${pool[0].country}), discordOnly=${settings.discordOnly}")
             FreeVpn.start(this, profile)
             showState(ConnectionStatus.LEVEL_START, "")
             main.removeCallbacks(startWatchdog)
@@ -309,6 +348,8 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     }
 
     private fun disconnect() {
+        Attempt.wanted = false
+        Attempt.retrying = false
         status.text = "Disconnecting…"
         FreeVpn.stop(this)
     }
@@ -347,7 +388,45 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
 
     override fun updateState(state: String?, logmessage: String?, localizedResId: Int,
                              level: ConnectionStatus?, intent: Intent?) {
-        main.post { showState(level ?: ConnectionStatus.UNKNOWN_LEVEL, logmessage ?: "") }
+        val replay = replaying
+        main.post {
+            if (isDestroyed) return@post
+            val newLevel = level ?: ConnectionStatus.UNKNOWN_LEVEL
+            // A server that refuses ends the engine's run ("auth-failure") instead of it moving
+            // on to the next server, so move on here, like the PC app does.
+            if (!replay && state == "EXITING" && (logmessage ?: "").startsWith("auth-failure") &&
+                Attempt.wanted && tryNextServer()) return@post
+            if (Attempt.retrying) {
+                if (newLevel == ConnectionStatus.LEVEL_NOTCONNECTED) return@post
+                if (newLevel != ConnectionStatus.UNKNOWN_LEVEL) Attempt.retrying = false
+            }
+            showState(newLevel, logmessage ?: "")
+        }
+    }
+
+    /** The server the engine was on refused. Try the ones after it; false if there are none left. */
+    private fun tryNextServer(): Boolean {
+        val pool = Attempt.pool
+        val refused = Attempt.current ?: return false
+        val at = pool.indexOf(refused)
+        settings.forget(refused)
+        Attempt.refused += 1
+        Log.i(TAG, "${refused.host} (${refused.country}) refused the connection (${Attempt.refused} in a row)")
+        val next = pool.drop(at + 1)    // the ones before it didn't answer
+        if (next.isEmpty() || Attempt.refused >= MAX_REFUSALS) {
+            Attempt.wanted = false
+            Attempt.retrying = false
+            Log.i(TAG, "Giving up: the servers refused the connection")
+            showState(ConnectionStatus.LEVEL_NOTCONNECTED, "")
+            power.kind = PowerButtonView.Kind.ERROR
+            status.text = "Couldn't connect"
+            detail.text = "The servers refused the connection. Try another country, or try again later."
+            return true
+        }
+        Attempt.retrying = true
+        connect(next, retry = true)
+        detail.text = "${refused.host} refused. Trying ${next[0].country} · ${next[0].host}…"
+        return true
     }
 
     override fun setConnectedVPN(uuid: String?) {}
@@ -371,7 +450,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         val where = { s: VpnGateServer? -> s?.country ?: "the VPN" }
         when (newLevel) {
             ConnectionStatus.LEVEL_CONNECTED -> {
-                val server = serverIn(message) ?: currentServer ?: connectingTo
+                val server = serverIn(message) ?: currentServer ?: Attempt.current
                 if (!wasConnected) connectedSince = SystemClock.elapsedRealtime()
                 currentServer = server
                 if (server != null && !wasConnected) {
@@ -390,7 +469,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
             ConnectionStatus.LEVEL_CONNECTING_SERVER_REPLIED, ConnectionStatus.LEVEL_WAITING_FOR_USER_INPUT -> {
                 power.kind = PowerButtonView.Kind.BUSY
                 status.text = if (wasConnected) "Reconnecting…" else "Connecting…"
-                detail.text = connectingTo?.let { "${it.country} · ${it.host}" } ?: ""
+                detail.text = Attempt.current?.let { "${it.country} · ${it.host}" } ?: ""
                 action.text = getString(R.string.freevpn_cancel)
             }
             ConnectionStatus.LEVEL_NONETWORK -> {

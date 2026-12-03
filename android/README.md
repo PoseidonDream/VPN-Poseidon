@@ -13,7 +13,9 @@ The Android app: Free VPN's own screens on top of the VPN engine of
   the Discord app (`com.discord`) goes through the VPN, and everything else keeps the
   normal connection.
 - Each connection is one profile holding up to 5 servers. The engine moves to the next
-  one by itself if one fails, and reconnects after network changes.
+  one by itself if one doesn't answer, and reconnects after network changes. If a
+  server refuses the connection (VPN Gate servers do when they're busy), the app moves
+  on to the next ones, up to 5 refusals in a row, like the PC app.
 - Starts with the phone (optional) and reconnects after an update. For "always on",
   use Android's Always-on VPN setting.
 - Updates itself from this repository's releases (`FreeVPN.apk`). Android asks you to

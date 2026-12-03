@@ -46,6 +46,10 @@ class FreeVpnSettings(context: Context) {
     fun remember(server: VpnGateServer) {
         goodServers = listOf(server.key) + goodServers.filter { it != server.key }
     }
+
+    fun forget(server: VpnGateServer) {
+        if (server.key in goodServers) goodServers = goodServers.filter { it != server.key }
+    }
 }
 
 object FreeVpn {

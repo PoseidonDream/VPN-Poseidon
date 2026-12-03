@@ -116,6 +116,7 @@ elif app_log | grep -q "Connecting to"; then
 else
   fail "the app never started connecting"
 fi
+app_log | grep -E "refused the connection|Trying the next server|Giving up" | sed 's/^/  /'
 shot 2-connected
 
 echo "== dark mode (Android rebuilds the screen)"
@@ -159,8 +160,8 @@ if [ $connected = 1 ]; then
   shot 6-disconnected
 fi
 
-echo "::group::Free VPN and VPN engine log (last 150 lines)"
-adb logcat -d 2> /dev/null | grep -E "FreeVPN|\(OpenVPN\)|AndroidRuntime" | tail -150
+echo "::group::Free VPN and VPN engine log (last 150 lines, without the engine's list of options)"
+adb logcat -d 2> /dev/null | grep -E "FreeVPN|\(OpenVPN\)|AndroidRuntime" | grep -vE "FreeVPN-engine:   " | tail -150
 echo "::endgroup::"
 adb logcat -d > "$OUT/logcat.txt"
 if grep -q "FATAL EXCEPTION" "$OUT/logcat.txt"; then
