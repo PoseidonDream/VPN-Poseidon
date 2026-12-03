@@ -130,7 +130,9 @@ if [ $connected = 1 ]; then
   else fail "no explanation when Discord isn't installed"; fi
   shot 4-discord-only
   tap "OK" || adb shell input keyevent 4
-  tap "Everything" || true
+  starts=$(app_log | grep -c "Connecting to")
+  if [ "$starts" -le 1 ] && tun_up; then pass "without Discord, the VPN stays on as it was (no reconnect)"
+  else fail "choosing Discord only without Discord changed the connection"; fi
 fi
 
 echo "== Settings, from the menu"

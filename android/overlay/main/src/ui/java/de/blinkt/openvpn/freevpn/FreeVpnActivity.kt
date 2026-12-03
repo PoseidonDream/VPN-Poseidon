@@ -253,11 +253,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     private fun connect(pool: List<VpnGateServer>) {
         autoConnectPending = false
         if (settings.discordOnly && !isInstalled(FreeVpn.DISCORD_PACKAGE)) {
-            AlertDialog.Builder(this)
-                .setTitle("Discord isn't installed")
-                .setMessage("“Discord only” sends just the Discord app through the VPN, but it isn't on this phone. Install Discord, or switch to “Everything”.")
-                .setPositiveButton(android.R.string.ok, null)
-                .show()
+            showDiscordMissing()
             return
         }
         try {
@@ -279,8 +275,21 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         FreeVpn.stop(this)
     }
 
+    private fun showDiscordMissing() {
+        AlertDialog.Builder(this)
+            .setTitle("Discord isn't installed")
+            .setMessage("“Discord only” sends just the Discord app through the VPN, but it isn't on this phone. Install Discord, or use “Everything”.")
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+    }
+
     private fun setMode(discordOnly: Boolean) {
         if (discordOnly == settings.discordOnly) return
+        if (discordOnly && !isInstalled(FreeVpn.DISCORD_PACKAGE)) {
+            showDiscordMissing()
+            modeGroup.check(R.id.freevpn_mode_all)     // stay on Everything; nothing changes
+            return
+        }
         settings.discordOnly = discordOnly
         val server = currentServer
         if (isActive() && server != null) {
