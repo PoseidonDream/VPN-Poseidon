@@ -1,0 +1,196 @@
+name: Build
+
+# On every push and pull request: test Free VPN on a real Windows machine and
+# build FreeVPN.exe, and build and test the Android app (FreeVPN.apk). When main
+# gets a new version number (APP_VERSION in FreeVPN.pyw), publish release
+# v<version> with the downloads, once. Both apps' updaters look at the latest
+# release, so that's how an update reaches everyone. Pushing a tag like v1.4 by
+# hand does the same.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      FREEVPN_OPENVPN: ${{ github.workspace }}\build\fake\openvpn\openvpn.exe
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The version in FreeVPN.pyw must match the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          $v = (Select-String -Path FreeVPN.pyw -Pattern '^APP_VERSION = "([^"]+)"').Matches[0].Groups[1].Value
+          if ("v$v" -ne "$env:GITHUB_REF_NAME") { Write-Error "FreeVPN.pyw says $v but the tag is $env:GITHUB_REF_NAME"; exit 1 }
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the build tool
+        run: python -m pip install pyinstaller==6.11.1
+
+      - name: Build the stand-in for OpenVPN that the app tests talk to
+        run: >
+          python -m PyInstaller --noconfirm --onedir --console --name openvpn
+          --distpath build\fake --workpath build\fake-work --specpath build
+          tests\fake_openvpn.py
+
+      - name: Windows checks (tray icon, start with Windows, Discord-only, update helper)
+        run: python -I -u tests\windows_smoke.py FreeVPN.pyw
+
+      - name: Discord-only engine
+        run: python -I tests\test_split.py FreeVPN.pyw
+
+      - name: Start-with-Windows task
+        run: python -I tests\test_autostart.py FreeVPN.pyw
+
+      - name: Tray icon files
+        run: python -I tests\test_tray_units.py FreeVPN.pyw
+
+      - name: Opening at sign-in
+        run: python -I -u tests\test_startup_min.py "$env:RUNNER_TEMP\startmin" FreeVPN.pyw
+
+      - name: Updates
+        run: python -I -u tests\test_update.py "$env:RUNNER_TEMP\update" FreeVPN.pyw
+
+      - name: The whole app (window, connecting, reconnecting, Discord-only, tray, closing)
+        run: python -I -u tests\run_gui_test.py "$env:RUNNER_TEMP\guitest" FreeVPN.pyw win
+
+      - name: Build FreeVPN.exe
+        run: python -m PyInstaller --noconfirm --onefile --windowed --uac-admin --name FreeVPN FreeVPN.pyw
+
+      - name: Package the downloads
+        run: |
+          New-Item -ItemType Directory -Force out\FreeVPN | Out-Null
+          Copy-Item FreeVPN.pyw, README.txt, "Start Free VPN.bat", "Build EXE (optional).bat" out\FreeVPN\
+          Compress-Archive -Path out\FreeVPN -DestinationPath out\FreeVPN.zip -Force
+          Copy-Item dist\FreeVPN.exe out\FreeVPN.exe
+          Copy-Item FreeVPN.pyw out\FreeVPN.pyw
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FreeVPN
+          path: |
+            out/FreeVPN.zip
+            out/FreeVPN.exe
+            out/FreeVPN.pyw
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the VPN engine (OpenVPN for Android) at the tested version
+        run: |
+          commit=$(cat android/ENGINE_COMMIT)
+          git init -q engine
+          cd engine
+          git remote add origin https://github.com/schwabe/ics-openvpn.git
+          git fetch -q --depth 1 origin "$commit"
+          git checkout -q FETCH_HEAD
+          git submodule update --init --recursive --depth 1 || git submodule update --init --recursive
+
+      - name: Add Free VPN to it
+        run: python3 android/apply_overlay.py engine android/overlay FreeVPN.pyw
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: "25"
+          distribution: temurin
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Signing key
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          mkdir -p ~/.gradle
+          echo "org.gradle.jvmargs=-Xmx4096M" >> ~/.gradle/gradle.properties
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/freevpn.jks"
+            {
+              echo "keystoreO2File=$RUNNER_TEMP/freevpn.jks"
+              echo "keystoreO2Password=$KEYSTORE_PASSWORD"
+              echo "keystoreO2Alias=freevpn"
+              echo "keystoreO2AliasPassword=$KEYSTORE_PASSWORD"
+            } >> ~/.gradle/gradle.properties
+            echo "kind=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "icsopenvpnDebugSign=true" >> ~/.gradle/gradle.properties
+            echo "::warning::The Android signing key isn't set up (secrets ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD). This build uses a throwaway key and won't be published."
+            echo "kind=throwaway" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build FreeVPN.apk
+        working-directory: engine
+        run: ./gradlew --no-daemon assembleUiOvpn2Release
+
+      - name: Free VPN's tests (server list, profile, Discord only, updates)
+        working-directory: engine
+        run: ./gradlew --no-daemon -PtestBuildType=release testUiOvpn2ReleaseUnitTest --tests 'de.blinkt.openvpn.freevpn.*'
+
+      - name: Collect the app
+        run: |
+          mkdir -p out
+          apk=$(find engine/main/build/outputs/apk -name "*universal*release*.apk" | head -1)
+          [ -n "$apk" ] || apk=$(find engine/main/build/outputs/apk -name "*release*.apk" | head -1)
+          echo "Built $apk"
+          cp "$apk" out/FreeVPN.apk
+          echo "${{ steps.signing.outputs.kind }}" > out/signing.txt
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FreeVPN-android
+          path: |
+            out/FreeVPN.apk
+            out/signing.txt
+
+  release:
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [test-and-build, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: FreeVPN
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: FreeVPN-android
+
+      - name: Publish a release for this version (once)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(grep -m1 -oP '^APP_VERSION = "\K[^"]+' FreeVPN.pyw)
+          tag="v$version"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but FreeVPN.pyw says version $version"; exit 1
+          fi
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release $tag already exists; nothing to publish."; exit 0
+          fi
+          files="FreeVPN.exe FreeVPN.zip FreeVPN.pyw"
+          if [ "$(cat signing.txt)" = "release" ]; then
+            files="$files FreeVPN.apk"
+          else
+            echo "::warning::Publishing without FreeVPN.apk: the Android signing key isn't set up."
+          fi
+          gh release create "$tag" $files \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Free VPN $tag" \
+            --notes "**Windows:** download **FreeVPN.exe** (needs OpenVPN installed) or **FreeVPN.zip** (the Python version; see README.txt inside). **Android:** download **FreeVPN.apk** on your phone and open it. **iPhone:** see the server page linked in the README. **Already have Free VPN?** It offers this update by itself: tap or click *Update now*. (FreeVPN.pyw is the file the Windows Python version downloads when it updates.) Tested on Windows and Android before this release was made."
