@@ -41,6 +41,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         const val TAG = "FreeVPN"
         /** Test hook: connect to the best server as soon as the list is in. */
         const val EXTRA_CONNECT_NOW = "freevpn.connect_now"
+        private const val STATE_AUTO_CONNECT = "freevpn.auto_connect_pending"
     }
 
     private lateinit var settings: FreeVpnSettings
@@ -135,13 +136,21 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         updateNow.setOnClickListener { installUpdate() }
         findViewById<Button>(R.id.freevpn_update_later).setOnClickListener { updateCard.visibility = View.GONE }
 
-        // Connect by itself once per launch: not again when Android rebuilds the
-        // screen (rotation, dark mode), and never on top of a running VPN.
-        autoConnectPending = savedInstanceState == null &&
-            (settings.autoConnect || intent.getBooleanExtra(EXTRA_CONNECT_NOW, false))
+        // Connect by itself once per launch, and never on top of a running VPN.
+        // If Android rebuilds the screen (rotation, dark mode) before that has
+        // happened, the new screen carries on with it; after, it doesn't repeat it.
+        autoConnectPending = if (savedInstanceState == null)
+            settings.autoConnect || intent.getBooleanExtra(EXTRA_CONNECT_NOW, false)
+        else savedInstanceState.getBoolean(STATE_AUTO_CONNECT, false)
+        Log.i(TAG, "Screen created (fresh=${savedInstanceState == null}, autoConnect=$autoConnectPending)")
         showState(ConnectionStatus.LEVEL_NOTCONNECTED, "")
         loadServers()
         if (settings.checkUpdates) checkUpdate(manual = false)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_AUTO_CONNECT, autoConnectPending)
     }
 
     override fun onResume() {

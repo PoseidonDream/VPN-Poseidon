@@ -108,8 +108,10 @@ if wait_for_log 150 "Connected to"; then
   sleep 3
   if tun_up; then pass "connected to a real VPN Gate server, and the VPN is up (tun0)"; connected=1
   else fail "the app says connected, but there's no VPN interface"; fi
+elif app_log | grep -q "Connecting to"; then
+  note "the app tried, but didn't connect within 150 s (see the log below: volunteer servers can be down)"
 else
-  note "didn't connect within 150 s (see the log below: volunteer servers can be down)"
+  fail "the app never started connecting"
 fi
 shot 2-connected
 
