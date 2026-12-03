@@ -46,8 +46,11 @@ internal object Attempt {
     var wanted = false
     /** How many servers refused in a row. */
     var refused = 0
-    /** Moving on to the next server; the last run's "stopped" messages are old news. */
+    /** The last run's "stopped" messages are old news: we're moving on to the next server, or
+     *  the screen already says why we stopped. Cleared when a new run reports in. */
     var retrying = false
+    /** The servers to try once the engine's last run has fully ended (see startNext). */
+    var next: List<VpnGateServer>? = null
     /** The address the engine is talking to (from its log). */
     @Volatile var remoteIp: String? = null
 
@@ -138,6 +141,18 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         }
     }
 
+    /**
+     * Start the next server. Only once the refused run has fully ended: the engine tidies up
+     * after a run that ended by itself a moment after saying so ("NOPROCESS"), and if a new
+     * run has started in the meantime, that tidy-up loses track of it (Disconnect then can't
+     * stop it).
+     */
+    private val startNext = Runnable {
+        val next = Attempt.next ?: return@Runnable
+        Attempt.next = null
+        connect(next, retry = true)
+    }
+
     private val tick = object : Runnable {
         override fun run() {
             showInfo()
@@ -213,6 +228,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         VpnStatus.addStateListener(this)     // also tells us the current state right away
         replaying = false
         if (ServerList.recent) applyServers(ServerList.servers, ServerList.fresh) else loadServers()
+        if (Attempt.next != null) main.postDelayed(startNext, 1000)   // rebuilt while moving on
         if (settings.checkUpdates) checkUpdate(manual = false)
     }
 
@@ -238,6 +254,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
 
     override fun onDestroy() {
         main.removeCallbacks(startWatchdog)
+        main.removeCallbacks(startNext)
         VpnStatus.removeStateListener(this)
         VpnStatus.removeLogListener(engineLog)
         worker.shutdownNow()
@@ -341,6 +358,8 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         if (!retry) {
             Attempt.refused = 0
             Attempt.retrying = false
+            Attempt.next = null
+            main.removeCallbacks(startNext)
         }
         if (settings.discordOnly && !isInstalled(FreeVpn.DISCORD_PACKAGE)) {
             showDiscordMissing()
@@ -368,8 +387,13 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     private fun disconnect() {
         Attempt.wanted = false
         Attempt.retrying = false
+        Attempt.next = null
+        main.removeCallbacks(startNext)
         status.text = "Disconnecting…"
-        FreeVpn.stop(this)
+        FreeVpn.stop(this) {
+            // Nothing was running (say, between two servers): no "stopped" message will come.
+            main.post { if (!isDestroyed && !VpnStatus.isVPNActive()) showState(ConnectionStatus.LEVEL_NOTCONNECTED, "") }
+        }
     }
 
     private fun showDiscordMissing() {
@@ -414,6 +438,11 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
             // on to the next server, so move on here, like the PC app does.
             if (!replay && state == "EXITING" && (logmessage ?: "").startsWith("auth-failure") &&
                 Attempt.wanted && tryNextServer()) return@post
+            if (state == "NOPROCESS" && Attempt.next != null) {
+                main.removeCallbacks(startNext)
+                main.postDelayed(startNext, 500)      // the refused run has ended
+                return@post
+            }
             if (Attempt.retrying) {
                 if (newLevel == ConnectionStatus.LEVEL_NOTCONNECTED) return@post
                 if (newLevel != ConnectionStatus.UNKNOWN_LEVEL) Attempt.retrying = false
@@ -433,7 +462,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         val next = pool.drop(at + 1)    // the ones before it didn't answer
         if (next.isEmpty() || Attempt.refused >= MAX_REFUSALS) {
             Attempt.wanted = false
-            Attempt.retrying = false
+            Attempt.retrying = true       // keep the explanation below on screen
             Log.i(TAG, "Giving up: the servers refused the connection")
             showState(ConnectionStatus.LEVEL_NOTCONNECTED, "")
             power.kind = PowerButtonView.Kind.ERROR
@@ -442,8 +471,10 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
             return true
         }
         Attempt.retrying = true
-        connect(next, retry = true)
+        Attempt.next = next
         detail.text = "${refused.host} refused. Trying ${next[0].country} · ${next[0].host}…"
+        main.removeCallbacks(startNext)
+        main.postDelayed(startNext, 5000)    // in case the "run ended" message never comes
         return true
     }
 

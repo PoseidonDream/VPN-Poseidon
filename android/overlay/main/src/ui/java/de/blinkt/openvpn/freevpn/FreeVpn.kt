@@ -4,18 +4,25 @@
  */
 package de.blinkt.openvpn.freevpn
 
+import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import android.os.Process
+import android.util.Log
 import de.blinkt.openvpn.LaunchVPN
+import de.blinkt.openvpn.R
 import de.blinkt.openvpn.VpnProfile
 import de.blinkt.openvpn.core.ConfigParser
+import de.blinkt.openvpn.core.ConnectionStatus
 import de.blinkt.openvpn.core.IOpenVPNServiceInternal
 import de.blinkt.openvpn.core.OpenVPNService
 import de.blinkt.openvpn.core.Preferences
 import de.blinkt.openvpn.core.ProfileManager
+import de.blinkt.openvpn.core.VpnStatus
+import de.blinkt.openvpn.core.keepVPNAlive
 import java.io.StringReader
 
 /** Settings that belong to Free VPN (not to the OpenVPN engine). */
@@ -163,13 +170,17 @@ object FreeVpn {
     fun stop(context: Context, done: (() -> Unit)? = null) {
         val app = context.applicationContext
         ProfileManager.setConnectedVpnProfileDisconnected(app)
+        // With "Start with the phone" on, the engine keeps a job that restarts the VPN if it
+        // finds it stopped. Disconnect means stay off (the job is set again at the next connect).
+        keepVPNAlive.unscheduleKeepVPNAliveJobService(app)
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                try {
-                    IOpenVPNServiceInternal.Stub.asInterface(service)?.stopVPN(false)
+                val stopped = try {
+                    IOpenVPNServiceInternal.Stub.asInterface(service)?.stopVPN(false) ?: false
                 } catch (e: Exception) {
-                    // The VPN is already gone.
+                    false    // the VPN is already gone
                 }
+                if (!stopped && VpnStatus.isVPNActive()) forceStop(app)
                 try { app.unbindService(this) } catch (e: Exception) {}
                 done?.invoke()
             }
@@ -178,5 +189,20 @@ object FreeVpn {
         val intent = Intent(app, OpenVPNService::class.java)
         intent.action = OpenVPNService.START_SERVICE
         if (!app.bindService(intent, connection, Context.BIND_AUTO_CREATE)) done?.invoke()
+    }
+
+    /**
+     * The VPN is on, but the engine's service has nothing it can stop: it lost track of the
+     * connection (it can when a run ends by itself just as a new one starts). Stop the engine's
+     * process; Android then closes the VPN. The engine's status link restarts by itself.
+     */
+    private fun forceStop(app: Context) {
+        Log.w("FreeVPN", "The VPN engine lost track of the connection; stopping its process")
+        val am = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        for (p in am.runningAppProcesses.orEmpty()) {
+            if (p.processName == app.packageName + ":openvpn") Process.killProcess(p.pid)
+        }
+        VpnStatus.updateStateString("NOPROCESS", "", R.string.state_noprocess,
+            ConnectionStatus.LEVEL_NOTCONNECTED, null)
     }
 }

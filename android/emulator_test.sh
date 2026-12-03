@@ -164,10 +164,14 @@ echo "::group::Free VPN and VPN engine log (last 150 lines, without the engine's
 adb logcat -d 2> /dev/null | grep -E "FreeVPN|\(OpenVPN\)|AndroidRuntime" | grep -vE "FreeVPN-engine:   " | tail -150
 echo "::endgroup::"
 adb logcat -d > "$OUT/logcat.txt"
-if grep -q "FATAL EXCEPTION" "$OUT/logcat.txt"; then
-  fail "the app crashed:"; grep -A 25 "FATAL EXCEPTION" "$OUT/logcat.txt" | head -60
+# Only Free VPN's own processes (the test's screen reader, uiautomator, can crash by itself).
+if grep -A 2 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "Process: $PKG"; then
+  fail "the app crashed:"; grep -B 2 -A 25 "Process: $PKG" "$OUT/logcat.txt" | head -60
 else
   pass "no crash"
+fi
+if app_log | grep -q "lost track of the connection"; then
+  note "Disconnect had to stop the engine's process (its service lost track of the connection)"
 fi
 if adb shell pidof "$PKG" > /dev/null; then pass "still running"; else fail "not running"; fi
 exit $failed
