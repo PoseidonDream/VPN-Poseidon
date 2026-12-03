@@ -70,6 +70,11 @@ internal object ServerList {
 
     val recent: Boolean
         get() = servers.isNotEmpty() && SystemClock.elapsedRealtime() - loadedAt < KEEP_MS
+
+    /** Look for an update once while the app runs (not every time the screen is rebuilt:
+     *  GitHub allows 60 looks an hour per address), and remember what was found. */
+    var updateChecked = false
+    var update: Update? = null
 }
 
 class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
@@ -213,7 +218,10 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         list.adapter = adapter
 
         updateNow.setOnClickListener { installUpdate() }
-        findViewById<Button>(R.id.freevpn_update_later).setOnClickListener { updateCard.visibility = View.GONE }
+        findViewById<Button>(R.id.freevpn_update_later).setOnClickListener {
+            updateCard.visibility = View.GONE
+            ServerList.update = null      // until Free VPN is opened again
+        }
 
         // Connect by itself once per launch, and never on top of a running VPN.
         // If Android rebuilds the screen (rotation, dark mode) before that has
@@ -229,7 +237,8 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         replaying = false
         if (ServerList.recent) applyServers(ServerList.servers, ServerList.fresh) else loadServers()
         if (Attempt.next != null) main.postDelayed(startNext, 1000)   // rebuilt while moving on
-        if (settings.checkUpdates) checkUpdate(manual = false)
+        ServerList.update?.let { showUpdate(it) }
+        if (settings.checkUpdates && !ServerList.updateChecked) checkUpdate(manual = false)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -567,18 +576,28 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
 
     // ---- updates ------------------------------------------------------------------
 
+    private fun showUpdate(found: Update) {
+        update = found
+        updateTitle.text = "Free VPN ${found.version} is available"
+        updateText.text = "Tap “Update now”, then confirm. Free VPN reconnects by itself if “Start with the phone” is on."
+        updateNow.isEnabled = true
+        updateCard.visibility = View.VISIBLE
+    }
+
     fun checkUpdate(manual: Boolean) {
         val app = applicationContext
+        ServerList.updateChecked = true
         worker.execute {
-            val found = try { Updater.check(app) } catch (e: Exception) { Log.w(TAG, "Update check: $e"); null }
+            val found = try { Updater.check(app) } catch (e: Exception) {
+                Log.w(TAG, "Update check: $e")
+                ServerList.updateChecked = false     // try again next time the screen opens
+                null
+            }
             main.post {
+                if (found != null) ServerList.update = found
                 if (isDestroyed) return@post
                 if (found != null) {
-                    update = found
-                    updateTitle.text = "Free VPN ${found.version} is available"
-                    updateText.text = "Tap “Update now”, then confirm. Free VPN reconnects by itself if “Start with the phone” is on."
-                    updateNow.isEnabled = true
-                    updateCard.visibility = View.VISIBLE
+                    showUpdate(found)
                 } else if (manual) {
                     Toast.makeText(this, "You have the newest version.", Toast.LENGTH_SHORT).show()
                 }
