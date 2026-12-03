@@ -131,11 +131,11 @@ Tips
 
 ON YOUR PHONE
 -------------
-Android: there's a Free VPN app (with "Discord only" too). On your phone,
-download FreeVPN.apk from
-https://github.com/PoseidonDream/VPN-Poseidon/releases/latest
-iPhone: open https://poseidondream.github.io/VPN-Poseidon/ in Safari and follow
-the three steps (it uses the free "OpenVPN Connect" app).
+Open https://poseidondream.github.io/VPN-Poseidon/ on your phone.
+Android: there's a Free VPN app (with "Discord only" too): tap "Download for
+Android" and follow the steps on the page.
+iPhone: follow the three iPhone steps (it uses the free "OpenVPN Connect" app).
+On a computer, that page has a QR code: scan it with your phone to open it there.
 
 
 UPDATES

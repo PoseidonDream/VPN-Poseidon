@@ -8,6 +8,7 @@ fail (`FAKE_MODE`, `FAKE_MODE_<n>` for the n-th start). The server list comes fr
 | File | What it checks | Needs |
 | --- | --- | --- |
 | `test_split.py` | Discord-only engine: DNS relay, routing, clean-up | Python |
+| `test_server_page.py` | The download site: buttons, QR code, install steps, iPhone server list | Python with Tk, `segno` |
 | `test_autostart.py` | Start-with-Windows task definition and PowerShell command | Python |
 | `test_tray_units.py` | Tray icon files and Windows structure layouts | Python |
 | `test_startup_min.py` | Opening minimized at sign-in; a second start shows the window | Python with Tk, a display |
@@ -17,7 +18,7 @@ fail (`FAKE_MODE`, `FAKE_MODE_<n>` for the n-th start). The server list comes fr
 
 ## On Windows
 
-GitHub runs all of them on every push (`.github/workflows/windows.yml`). By hand, as
+GitHub runs all of them on every push (`.github/workflows/build.yml`). By hand, as
 administrator:
 
 ```bat
