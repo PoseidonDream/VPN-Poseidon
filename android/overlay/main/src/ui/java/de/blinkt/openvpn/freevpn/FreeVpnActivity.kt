@@ -197,6 +197,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
                     Log.i(TAG, "Server list loaded: ${list.size} servers (fresh=$fresh)")
                     fillCountries()
                     showServers()
+                    if (!isActive()) showState(level, "")     // "Loading…" -> "Pick a location…"
                     if (autoConnectPending && !isActive() && !VpnStatus.isVPNActive()) {
                         autoConnectPending = false
                         quickConnect()
