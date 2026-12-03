@@ -39,6 +39,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
 
     companion object {
         const val TAG = "FreeVPN"
+        const val ENGINE_TAG = "FreeVPN-engine"
         /** Test hook: connect to the best server as soon as the list is in. */
         const val EXTRA_CONNECT_NOW = "freevpn.connect_now"
         private const val STATE_AUTO_CONNECT = "freevpn.auto_connect_pending"
@@ -73,6 +74,12 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     private lateinit var updateText: TextView
     private lateinit var updateNow: Button
     private val adapter = ServerAdapter()
+
+    /** The engine writes its log to Android's log only in debug builds; while
+     *  this screen is open, copy it there too (helps when something goes wrong). */
+    private val engineLog = VpnStatus.LogListener { item ->
+        Log.i(ENGINE_TAG, item.getString(applicationContext))
+    }
 
     private val tick = object : Runnable {
         override fun run() {
@@ -143,6 +150,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
             settings.autoConnect || intent.getBooleanExtra(EXTRA_CONNECT_NOW, false)
         else savedInstanceState.getBoolean(STATE_AUTO_CONNECT, false)
         Log.i(TAG, "Screen created (fresh=${savedInstanceState == null}, autoConnect=$autoConnectPending)")
+        VpnStatus.addLogListener(engineLog)
         showState(ConnectionStatus.LEVEL_NOTCONNECTED, "")
         loadServers()
         if (settings.checkUpdates) checkUpdate(manual = false)
@@ -171,6 +179,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     }
 
     override fun onDestroy() {
+        VpnStatus.removeLogListener(engineLog)
         worker.shutdownNow()
         super.onDestroy()
     }
