@@ -58,6 +58,17 @@ internal object Attempt {
         get() = remoteIp?.let { ip -> pool.firstOrNull { it.ip == ip || it.remoteHost == ip } } ?: server
 }
 
+/** The server list, kept while the app runs, so a rebuilt screen doesn't download it again. */
+internal object ServerList {
+    const val KEEP_MS = 15 * 60 * 1000L
+    var servers: List<VpnGateServer> = emptyList()
+    var fresh = false
+    var loadedAt = 0L    // SystemClock.elapsedRealtime()
+
+    val recent: Boolean
+        get() = servers.isNotEmpty() && SystemClock.elapsedRealtime() - loadedAt < KEEP_MS
+}
+
 class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
 
     companion object {
@@ -201,7 +212,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         replaying = true
         VpnStatus.addStateListener(this)     // also tells us the current state right away
         replaying = false
-        loadServers()
+        if (ServerList.recent) applyServers(ServerList.servers, ServerList.fresh) else loadServers()
         if (settings.checkUpdates) checkUpdate(manual = false)
     }
 
@@ -235,6 +246,18 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
 
     // ---- the server list --------------------------------------------------------
 
+    private fun applyServers(list: List<VpnGateServer>, fresh: Boolean) {
+        servers = list
+        listNote.text = if (fresh) "${list.size} servers" else "Saved list · couldn't refresh"
+        fillCountries()
+        showServers()
+        if (!isActive()) showState(level, "")     // "Loading…" -> "Pick a location…"
+        if (autoConnectPending && !isActive() && !VpnStatus.isVPNActive()) {
+            autoConnectPending = false
+            quickConnect()
+        }
+    }
+
     private fun loadServers() {
         if (loading) return
         loading = true
@@ -250,16 +273,11 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
                 if (isDestroyed) return@post      // the screen was rebuilt meanwhile
                 loading = false
                 result.onSuccess { (list, fresh) ->
-                    servers = list
-                    listNote.text = if (fresh) "${list.size} servers" else "Offline · saved list"
+                    ServerList.servers = list
+                    ServerList.fresh = fresh
+                    ServerList.loadedAt = SystemClock.elapsedRealtime()
                     Log.i(TAG, "Server list loaded: ${list.size} servers (fresh=$fresh)")
-                    fillCountries()
-                    showServers()
-                    if (!isActive()) showState(level, "")     // "Loading…" -> "Pick a location…"
-                    if (autoConnectPending && !isActive() && !VpnStatus.isVPNActive()) {
-                        autoConnectPending = false
-                        quickConnect()
-                    }
+                    applyServers(list, fresh)
                 }
                 result.onFailure { e ->
                     listNote.text = "No server list"
