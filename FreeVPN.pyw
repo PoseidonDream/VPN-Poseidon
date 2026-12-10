@@ -36,6 +36,7 @@ import traceback
 import urllib.request
 import webbrowser
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from xml.sax.saxutils import escape as xml_escape
 
@@ -49,7 +50,7 @@ if IS_WINDOWS:
     from ctypes import wintypes
 
 APP_NAME = "Free VPN"
-APP_VERSION = "1.5"
+APP_VERSION = "1.6"
 SERVER_LIST_URL = "https://www.vpngate.net/api/iphone/"
 VPNGATE_URL = "https://www.vpngate.net/en/"
 OPENVPN_DOWNLOAD_URL = "https://openvpn.net/community-downloads/"
@@ -61,6 +62,8 @@ MAX_SERVERS_TO_TRY = 5    # how many servers "try the next one" attempts
 ANY_COUNTRY = "Any country (best server)"
 RECONNECT_DELAYS = (3, 15, 30, 60, 120)   # seconds to wait before each reconnect round
 GOOD_SERVERS_KEPT = 5     # how many servers that worked are remembered
+PING_TIMEOUT = 1.5        # seconds; a server slower than this counts as not answering
+GOOD_SERVER_BONUS_MS = 30 # a server that worked before counts as this much closer
 
 
 # --------------------------------------------------------------------------
@@ -150,7 +153,9 @@ class Server:
     operator: str
     config: str               # OpenVPN settings, already passed through sanitize_config
     proto: str = "?"
+    address: str = ""         # where it connects to (the config's "remote" line)
     port: int = 0
+    my_ping: int | None = None   # ms from this computer (see measure_ping); None: no answer
 
 
 def _int(value, default=0):
@@ -255,13 +260,13 @@ def parse_server_list(text: str) -> list[Server]:
             config = sanitize_config(base64.b64decode(b64).decode("utf-8", "replace"))
         except ValueError:
             continue
-        proto, port = "?", 0
+        proto, address, port = "?", "", 0
         for line in config.splitlines():
             parts = line.split()
             if len(parts) >= 2 and parts[0] == "proto":
                 proto = parts[1].split("-")[0].upper()
             elif len(parts) >= 3 and parts[0] == "remote":
-                port = _int(parts[2])
+                address, port = parts[1], _int(parts[2])
         servers.append(Server(
             host=(row.get("HostName") or "").strip() or "unknown",
             ip=(row.get("IP") or "").strip(),
@@ -275,6 +280,7 @@ def parse_server_list(text: str) -> list[Server]:
             operator=(row.get("Operator") or "").strip(),
             config=config,
             proto=proto,
+            address=address,
             port=port,
         ))
     servers.sort(key=lambda s: s.score, reverse=True)
@@ -303,6 +309,45 @@ def load_servers() -> tuple[list[Server], str, bool]:
             servers = parse_server_list(f.read())
         when = time.strftime("%d %b %H:%M", time.localtime(os.path.getmtime(cache)))
         return servers, f"Offline · showing the list saved {when}", False
+
+
+# VPN Gate's own "Ping" column isn't measured from here (most servers show just a few
+# ms, even those on the other side of the world). So the app measures it itself: the
+# time for one round trip from this computer to the server's VPN port.
+OPENVPN_HELLO = bytes([7 << 3])   # P_CONTROL_HARD_RESET_CLIENT_V2: how every OpenVPN
+                                  # connection starts; the server answers it
+
+
+def measure_ping(server: Server, timeout: float = PING_TIMEOUT) -> int | None:
+    """Milliseconds for one round trip to the server, or None if it doesn't answer.
+    TCP: opening a connection. UDP: OpenVPN's first packet, which the server answers."""
+    address = (server.address or server.ip, server.port)
+    try:
+        if server.proto == "TCP":
+            start = time.perf_counter()
+            socket.create_connection(address, timeout=timeout).close()
+        elif server.proto == "UDP":
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.settimeout(timeout)
+                sock.connect(address)
+                start = time.perf_counter()
+                # + a random session id, no acknowledgements, packet number 0
+                sock.send(OPENVPN_HELLO + os.urandom(8) + bytes(5))
+                sock.recv(2048)
+        else:
+            return None
+    except (OSError, ValueError, OverflowError):
+        return None
+    return max(1, round((time.perf_counter() - start) * 1000))
+
+
+def measure_pings(servers: list[Server]) -> None:
+    """Measure every server's my_ping, all at once (takes up to PING_TIMEOUT)."""
+    if not servers:
+        return
+    with ThreadPoolExecutor(max_workers=min(64, len(servers))) as pool:
+        for server, ms in zip(servers, pool.map(measure_ping, servers)):
+            server.my_ping = ms
 
 
 # --------------------------------------------------------------------------
@@ -2294,7 +2339,7 @@ SORT_KEYS = {
     "country": (lambda s: (s.country.lower(), -s.score), False),
     "host": (lambda s: s.host.lower(), False),
     "proto": (lambda s: (s.proto, -s.score), False),
-    "ping": (lambda s: s.ping if s.ping is not None else 10 ** 9, False),
+    "ping": (lambda s: s.my_ping if s.my_ping is not None else 10 ** 9, False),
     "speed": (lambda s: s.speed_bps, True),
     "users": (lambda s: s.sessions, False),
     "uptime": (lambda s: s.uptime_ms, True),
@@ -3211,7 +3256,12 @@ class App:
             ok, result = value
             self.refresh_btn.configure(state="normal")
             if ok:
-                self.servers, note, fresh = result
+                servers, note, fresh, measured = result
+                if not measured:
+                    old = {self._key(s): s.my_ping for s in self.servers}
+                    for s in servers:
+                        s.my_ping = old.get(self._key(s))
+                self.servers = servers
                 self.list_note.set(note)
                 self._fill_countries()
                 if self.state == "idle" and self.detail_var.get().startswith("Loading"):
@@ -3291,7 +3341,16 @@ class App:
     def refresh_servers(self) -> None:
         self.refresh_btn.configure(state="disabled")
         self.list_note.set("Loading servers…")
-        self._run_in_background(load_servers, "servers")
+        # While the VPN carries everything, the pings would go through it too: keep the
+        # ones measured before.
+        measure = not self._pending_stops and (self.conn is None or self.conn.discord_only)
+
+        def work():
+            servers, note, fresh = load_servers()
+            if measure:
+                measure_pings(servers)
+            return servers, note, fresh, measure
+        self._run_in_background(work, "servers")
 
     def _fill_countries(self) -> None:
         counts: dict[str, int] = {}
@@ -3329,9 +3388,10 @@ class App:
         self._render_table()
 
     def _render_table(self) -> None:
-        rows = list(self.filtered)
         if self.sort_col:
-            rows.sort(key=SORT_KEYS[self.sort_col][0], reverse=self.sort_reverse)
+            rows = sorted(self.filtered, key=SORT_KEYS[self.sort_col][0], reverse=self.sort_reverse)
+        else:
+            rows = self._best_first(self.filtered)     # Quick Connect's choice on top
         self.visible = rows
         self.hover_row = None
         for key, heading, _, _ in COLUMNS:
@@ -3344,7 +3404,7 @@ class App:
         for i, s in enumerate(rows):
             host = ("\u2605 " + s.host) if self._key(s) in good else s.host   # ★ worked before
             self.tree.insert("", "end", iid=str(i), tags=self._row_tags(i), values=(
-                s.country, host, s.proto, fmt_ping(s.ping), fmt_speed(s.speed_bps),
+                s.country, host, s.proto, fmt_ping(s.my_ping), fmt_speed(s.speed_bps),
                 s.sessions, fmt_uptime(s.uptime_ms)))
 
     def _row_tags(self, i: int) -> tuple:
@@ -3421,10 +3481,18 @@ class App:
             self._render_table()
 
     def _best_first(self, servers: list) -> list:
-        """Servers that worked before come first (most recent first), then the
-        rest by VPN Gate's own quality score."""
+        """The closest servers first, by the ping from this computer (one that worked
+        before counts as GOOD_SERVER_BONUS_MS closer). Then those that didn't answer:
+        the ones that worked before first (most recent first), then VPN Gate's own
+        quality score."""
         rank = {key: i for i, key in enumerate(self._good_keys())}
-        return sorted(servers, key=lambda s: (rank.get(self._key(s), len(rank)), -s.score))
+
+        def order(s: Server) -> tuple:
+            r = rank.get(self._key(s))
+            if s.my_ping is None:
+                return (10 ** 6 + (len(rank) if r is None else r), -s.score)
+            return (s.my_ping - (0 if r is None else GOOD_SERVER_BONUS_MS), -s.score)
+        return sorted(servers, key=order)
 
     # ---- connecting ---------------------------------------------------------
 

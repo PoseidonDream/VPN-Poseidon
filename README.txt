@@ -116,8 +116,13 @@ Switch it off in Settings: "Reconnect automatically if the connection drops".
 
 Tips
   * Double-click any server in the list to connect to that one.
+  * Quick Connect picks the server with the lowest ping from your computer.
+    The app pings every server when the list loads, and the closest are on
+    top. (VPN Gate's own ping numbers aren't measured from your computer, so
+    the app doesn't use them.)
   * Servers that worked for you are marked with a star in the list, and
-    Quick Connect tries them first (the last 5 are remembered).
+    Quick Connect prefers them: they count as 30 ms closer (the last 5 are
+    remembered).
   * Click a column heading (Ping, Speed, ...) to sort by it.
   * If a server doesn't work, the app tries the next one automatically (up to
     5). Volunteer servers come and go, so press "Refresh list" now and then.

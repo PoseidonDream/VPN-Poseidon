@@ -13,10 +13,11 @@ def isolate(folder):
 
 def offline_server_list(mod):
     """No internet in tests: the server list comes from tests/fixtures (put where
-    the app keeps its last download), and the list download, the IP check and
-    the update check all fail at once."""
+    the app keeps its last download), and the list download, the IP check, the
+    update check and the pings all fail at once."""
     shutil.copy(os.path.join(HERE, "fixtures", "servers.csv"), os.path.join(mod.data_dir(), "servers.csv"))
     mod.SERVER_LIST_URL = mod.IP_CHECK_URL = mod.UPDATE_API = "http://127.0.0.1:9/"
+    mod.measure_ping = lambda server, timeout=0: None
 
 isolate(os.path.join(S, "home-startmin"))
 mod = importlib.machinery.SourceFileLoader("freevpn", sys.argv[2]).load_module()

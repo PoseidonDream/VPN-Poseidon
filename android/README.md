@@ -7,8 +7,9 @@ The Android app: Free VPN's own screens on top of the VPN engine of
 
 - Server list from VPN Gate. Every server goes through the same safety filter as the
   Windows app, which keeps only connection settings.
-- **Quick Connect** connects to the best server for your location. Servers that worked
-  before are tried first and marked with a ★.
+- **Quick Connect** connects to the closest server: the app pings every server from your
+  phone when the list loads and tries the lowest ping first. Servers that worked before are
+  marked with a ★ and count as 30 ms closer.
 - **Everything** or **Discord only**. Discord only uses Android's per-app VPN: only
   the Discord app (`com.discord`) goes through the VPN, and everything else keeps the
   normal connection.
