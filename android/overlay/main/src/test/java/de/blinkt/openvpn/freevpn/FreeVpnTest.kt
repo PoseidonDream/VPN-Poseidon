@@ -162,7 +162,7 @@ class FreeVpnTest {
         val received = java.net.DatagramPacket(hello, hello.size)
         val server = Thread {
             udp.receive(received)       // answer like an OpenVPN server would
-            udp.send(java.net.DatagramPacket(byteArrayOf(8 shl 3), 1, received.socketAddress))
+            udp.send(java.net.DatagramPacket(byteArrayOf((8 shl 3).toByte()), 1, received.socketAddress))
         }.apply { start() }
         fun at(proto: String, port: Int) = servers[0].copy(proto = proto, remoteHost = "127.0.0.1", port = port)
         try {
