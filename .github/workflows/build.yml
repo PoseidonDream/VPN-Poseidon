@@ -55,6 +55,9 @@ jobs:
       - name: Discord-only engine
         run: python -I tests\test_split.py FreeVPN.pyw
 
+      - name: Ping from this computer, and the closest server first
+        run: python -I tests\test_ping.py FreeVPN.pyw
+
       - name: Start-with-Windows task
         run: python -I tests\test_autostart.py FreeVPN.pyw
 

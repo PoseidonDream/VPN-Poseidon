@@ -144,6 +144,45 @@ class FreeVpnTest {
     }
 
     @Test
+    fun closestServersComeFirst() {
+        val (a, b, c, d) = servers.take(4)
+        val pings = mapOf(a.key to 250, b.key to 60, c.key to 80)      // d didn't answer
+        assertEquals(listOf(b, c, a, d), FreeVpn.bestFirst(listOf(a, b, c, d), emptyList(), pings))
+        // One that worked before counts as 30 ms closer: c (80 - 30) beats b (60), a (250 - 30) doesn't.
+        assertEquals(listOf(c, b, a, d), FreeVpn.bestFirst(listOf(a, b, c, d), listOf(c.key, a.key), pings))
+        // Didn't answer: after all that did, even if it worked before.
+        assertEquals(d, FreeVpn.bestFirst(listOf(a, b, c, d), listOf(d.key), pings).last())
+    }
+
+    @Test
+    fun pingMeasuresTheRoundTripToTheVpnPort() {
+        val tcp = java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
+        val udp = java.net.DatagramSocket(0, java.net.InetAddress.getLoopbackAddress())
+        val hello = ByteArray(64)
+        val received = java.net.DatagramPacket(hello, hello.size)
+        val server = Thread {
+            udp.receive(received)       // answer like an OpenVPN server would
+            udp.send(java.net.DatagramPacket(byteArrayOf((8 shl 3).toByte()), 1, received.socketAddress))
+        }.apply { start() }
+        fun at(proto: String, port: Int) = servers[0].copy(proto = proto, remoteHost = "127.0.0.1", port = port)
+        try {
+            assertTrue((Ping.measure(at("TCP", tcp.localPort)) ?: -1) in 1..Ping.TIMEOUT_MS)
+            assertTrue((Ping.measure(at("UDP", udp.localPort)) ?: -1) in 1..Ping.TIMEOUT_MS)
+            server.join(2000)
+            assertEquals(14, received.length)                       // OpenVPN's first packet:
+            assertEquals((7 shl 3).toByte(), hello[0])              // "hard reset", key 0,
+            assertTrue(hello.copyOfRange(9, 14).all { it == 0.toByte() })   // no acks, packet 0
+            val closed = tcp.localPort.also { tcp.close() }
+            assertNull(Ping.measure(at("TCP", closed)))
+            assertNull(Ping.measure(at("UDP", udp.localPort), timeoutMs = 300))   // no answer this time
+            val pings = Ping.measureAll(listOf(at("UDP", udp.localPort)))
+            assertTrue(pings.isEmpty())
+        } finally {
+            tcp.close(); udp.close()
+        }
+    }
+
+    @Test
     fun updaterComparesVersionsAndTrustsOnlyThisProject() {
         assertTrue(Updater.isNewer("1.6", "1.5"))
         assertTrue(Updater.isNewer("1.10", "1.9"))

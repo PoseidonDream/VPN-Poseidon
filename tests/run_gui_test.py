@@ -15,10 +15,11 @@ def isolate(folder):
 
 def offline_server_list(mod):
     """No internet in tests: the server list comes from tests/fixtures (put where
-    the app keeps its last download), and the list download, the IP check and
-    the update check all fail at once."""
+    the app keeps its last download), and the list download, the IP check, the
+    update check and the pings all fail at once."""
     shutil.copy(os.path.join(HERE, "fixtures", "servers.csv"), os.path.join(mod.data_dir(), "servers.csv"))
     mod.SERVER_LIST_URL = mod.IP_CHECK_URL = mod.UPDATE_API = "http://127.0.0.1:9/"
+    mod.measure_ping = lambda server, timeout=0: None
 
 isolate(os.path.join(S, "home-" + TAG))
 os.environ.setdefault("FREEVPN_OPENVPN", os.path.join(HERE, "fake_openvpn.py"))   # an .exe on Windows
@@ -245,7 +246,7 @@ app.country_var.set(label); app._on_country_change()
 country = app.country_labels[label]
 check("F filter", all(s.country == country for s in app.filtered) and len(app.tree.get_children()) == len(app.filtered))
 app._sort_by("ping")
-pings = [s.ping if s.ping is not None else 10**9 for s in app.visible]
+pings = [s.my_ping if s.my_ping is not None else 10**9 for s in app.visible]
 check("F sort by ping", pings == sorted(pings))
 app.tree.selection_set("0"); app.connect_selected()
 check("F connected to chosen", pump(15, lambda: app.state == "connected") and app.conn.server is app.visible[0])
@@ -257,6 +258,25 @@ check("F old one stopped first", graceful(d) == 1 and runs(d) == 2)
 check("F settings saved", mod.load_settings()["country"] == mod.ANY_COUNTRY)
 app._set_hover_row("3"); root.update()
 check("row hover tag", "hover" in app.tree.item("3", "tags") and "hover" not in app.tree.item("2", "tags"))
+
+# P: the closest servers first, by the ping from this computer (not VPN Gate's own number)
+app.disconnect(); pump(15, lambda: app.state == "idle"); pump(1)
+fake_pings = {app._key(s): 40 + 7 * i for i, s in enumerate(reversed(app.servers))}   # VPN Gate's last is closest here
+pinged = []
+mod.measure_ping = lambda server, timeout=0: (pinged.append(server), fake_pings.get(app._key(server)))[1]
+app.settings["good_servers"] = []; app.sort_col = None
+app.country_var.set(mod.ANY_COUNTRY); app._on_country_change()
+app.refresh_servers()
+check("P every server is pinged when the list loads", pump(15, lambda: app.servers and all(s.my_ping is not None for s in app.servers)) and len(pinged) == len(app.servers), f"{len(pinged)}")
+closest = min(app.servers, key=lambda s: s.my_ping)
+check("P the list shows the ping from this computer, closest on top", app.visible[0] is closest and app.tree.set("0", "ping") == f"{closest.my_ping} ms", app.tree.set("0", "ping"))
+d = scenario("closest", all="ok")
+app.quick_connect()
+check("P Quick Connect connects to the closest server", pump(15, lambda: app.state == "connected") and app.conn.server is closest)
+pinged.clear(); fake_pings = {k: 999 for k in fake_pings}
+app.refresh_servers(); pump(15, lambda: app.servers and app.servers[0] is not closest and str(app.refresh_btn.cget("state")) == "normal")
+check("P while connected, a refresh keeps the pings measured before (they'd go through the VPN)", not pinged and min(app.servers, key=lambda s: s.my_ping).host == closest.host)
+mod.measure_ping = lambda server, timeout=0: None
 
 # I: Discord-only mode
 app.disconnect(); pump(15, lambda: app.state == "idle"); pump(1)
@@ -315,7 +335,7 @@ app.show_tab("servers")
 d = scenario("autoconnect", all="ok")
 mod.STARTUP_RETRY_MS = 300
 app.auto_connect_pending = True; app._list_retries = 0
-app.events.put((0, "servers", (True, (app.servers, "Offline · showing the list saved", False))))
+app.events.put((0, "servers", (True, (app.servers, "Offline · showing the list saved", False, True))))
 check("K at sign-in with no internet yet: waits instead of connecting", pump(1.0, lambda: "Waiting for the internet" in app.detail_var.get()) and app.state == "idle" and runs(d) == 0)
 check("K ...then connects once the list downloads", pump(60, lambda: app.state == "connected") and app._list_retries >= 1 and not app.auto_connect_pending, f"retries={app._list_retries}")
 app.disconnect(); pump(15, lambda: app.state == "idle")

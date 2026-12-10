@@ -8,6 +8,7 @@ fail (`FAKE_MODE`, `FAKE_MODE_<n>` for the n-th start). The server list comes fr
 | File | What it checks | Needs |
 | --- | --- | --- |
 | `test_split.py` | Discord-only engine: DNS relay, routing, clean-up | Python |
+| `test_ping.py` | The ping from this computer to a server (TCP and UDP), and Quick Connect's order | Python with Tk |
 | `test_server_page.py` | The download site: buttons, QR code, install steps, iPhone server list | Python with Tk, `segno` |
 | `test_autostart.py` | Start-with-Windows task definition and PowerShell command | Python |
 | `test_tray_units.py` | Tray icon files and Windows structure layouts | Python |
@@ -33,6 +34,7 @@ python -I tests\run_gui_test.py %TEMP%\freevpn-test FreeVPN.pyw
 
 ```sh
 python3 -I tests/test_split.py FreeVPN.pyw
+python3 -I tests/test_ping.py FreeVPN.pyw
 xvfb-run -a sh -c 'openbox & sleep 1; python3 -I tests/run_gui_test.py /tmp/freevpn-test FreeVPN.pyw'
 ```
 

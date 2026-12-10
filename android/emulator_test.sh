@@ -102,6 +102,9 @@ adb logcat -c
 echo "== open the app, and ask it to connect as soon as the list is in"
 adb shell am start -W -n "$PKG/$ACT" --ez freevpn.connect_now true
 if wait_for_log 90 "Server list loaded"; then pass "the server list loaded"; else fail "the server list didn't load"; fi
+answered=$(app_log | grep -oE "[0-9]+ answered the ping" | head -1)
+if [ "${answered%% *}" -gt 0 ] 2> /dev/null; then pass "servers answered the ping from the phone ($answered)"
+else fail "no server answered the ping from the phone"; fi
 shot 1-opened
 
 connected=0
