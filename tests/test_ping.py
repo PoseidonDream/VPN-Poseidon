@@ -1,5 +1,5 @@
-"""The ping from this computer to each server (measure_ping), and the order Quick
-Connect tries servers in. Local stand-ins play the servers.
+"""The ping from this computer to each server (measure_ping), and the order Connect
+tries servers in. Local stand-ins play the servers.
 Usage: python -I tests/test_ping.py FreeVPN.pyw"""
 import importlib.machinery, os, socket, sys, tempfile, threading, types
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -49,8 +49,9 @@ check("measure_pings fills in every server", [s.my_ping for s in (a, b, c, d)] =
 
 def best_first(good):
     app = types.SimpleNamespace(_good_keys=lambda: [mod.App._key(s) for s in good], _key=mod.App._key)
+    app._best_order = lambda: mod.App._best_order(app)
     return [s.host for s in mod.App._best_first(app, [a, b, c, d])]
-check("Quick Connect: the closest first, those that didn't answer last", best_first([]) == list("bcad"), best_first([]))
+check("Connect: the closest first, those that didn't answer last", best_first([]) == list("bcad"), best_first([]))
 check("...one that worked before counts as 30 ms closer", best_first([c, a]) == list("cbad"), best_first([c, a]))
 check("...but not if it didn't answer this time", best_first([d])[-1] == "d", best_first([d]))
 print("\n%d/%d passed" % (sum(results), len(results))); sys.exit(0 if all(results) else 1)
