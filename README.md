@@ -20,12 +20,16 @@ link to share.
 
 ### Windows
 
-Open **[Releases](../../releases/latest)** and download one of these:
+**1. Install OpenVPN (free): [download OpenVPN](https://openvpn.net/community-downloads/).**
+Pick the Windows 64-bit installer (the `.msi` file) and run it with the default options. You
+don't need an OpenVPN account.
+
+**2. Download Free VPN:** open **[Releases](../../releases/latest)** and get one of these:
 
 | File | What it is |
 | --- | --- |
-| `FreeVPN.exe` | The app as a single program. Needs OpenVPN installed. |
-| `FreeVPN.zip` | The Python version. Needs Python and OpenVPN; see `README.txt` inside. |
+| `FreeVPN.exe` | The app as a single program. |
+| `FreeVPN.zip` | The Python version. Also needs Python; see `README.txt` inside. |
 
 Then follow [README.txt](README.txt): it covers setup, Discord-only mode, starting with
 Windows, the icon next to the clock and troubleshooting.
