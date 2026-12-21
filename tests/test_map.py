@@ -44,9 +44,11 @@ def pixels(png, width, height):
     raw = zlib.decompress(data)
     return [raw[y * (width * 3 + 1) + 1:(y + 1) * (width * 3 + 1)] for y in range(height)]
 for name, c in mod.THEMES.items():
-    W, H = 1060, 558
+    W, H = mod.MAP_W, mod.MAP_H
+    _, left, top = mod.map_view(W, H)          # drawn at its own size: only shifted
     rows = pixels(mod.draw_world(W, H, c), W, H)
     def color(x, y):
+        x, y = round(x + left), round(y + top)
         return "#%02x%02x%02x" % tuple(rows[y][x * 3:x * 3 + 3])
     land = [color(*spots[code]) for code in ("AU", "BR", "DZ", "RU")]
     check(f"the {name} map: land is land and sea is sea",

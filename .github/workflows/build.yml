@@ -70,6 +70,9 @@ jobs:
       - name: Opening at sign-in
         run: python -I -u tests\test_startup_min.py "$env:RUNNER_TEMP\startmin" FreeVPN.pyw
 
+      - name: The window (map, dock, menu)
+        run: python -I -u tests\test_window.py "$env:RUNNER_TEMP\window" FreeVPN.pyw
+
       - name: Updates
         run: python -I -u tests\test_update.py "$env:RUNNER_TEMP\update" FreeVPN.pyw
 

@@ -1284,8 +1284,8 @@ def show_running_copy() -> bool:
 # --------------------------------------------------------------------------
 # Drawing
 #
-# Tk can't draw smooth (antialiased) shapes on Windows, so the round button,
-# rounded panels and switches are computed here, pixel by pixel, and handed to
+# Tk can't draw smooth (antialiased) shapes on Windows, so the power symbol,
+# rounded boxes and switches are computed here, pixel by pixel, and handed to
 # Tk as PNG images. Shapes are described by a "signed distance" function:
 # negative inside the shape, positive outside, in pixels from its edge.
 # --------------------------------------------------------------------------
@@ -1361,17 +1361,12 @@ class Pixmap:
         self.w, self.h = int(width), int(height)
         self.rows = [[(0.0, 0.0, 0.0, 0.0)] * self.w for _ in range(self.h)]
 
-    def fill(self, sdf, color: str, alpha: float = 1.0, soft: float = 0.0) -> None:
-        """Paint a shape. With soft > 0 it fades out over that many pixels
-        beyond its edge instead of ending crisply (used for shadows)."""
+    def fill(self, sdf, color: str) -> None:
+        """Paint a shape."""
         r, g, b = hex_rgb(color)
         for y, row in enumerate(self.rows):
             for x in range(self.w):
-                d = sdf(x + 0.5, y + 0.5)
-                if soft:
-                    a = alpha * max(0.0, 1.0 - max(d, 0.0) / soft) ** 2
-                else:
-                    a = alpha * min(1.0, max(0.0, 0.5 - d))
+                a = min(1.0, max(0.0, 0.5 - sdf(x + 0.5, y + 0.5)))
                 if a <= 0.0:
                     continue
                 pr, pg, pb, pa = row[x]
@@ -1399,21 +1394,15 @@ class Pixmap:
         return photo_from_rgba(master, self.w, self.h, rgba)
 
 
-def panel_pixmap(width, height, radius, fill, border=None, border_width=1.0,
-                 margin=0, shadow=0.0) -> Pixmap:
+def panel_pixmap(width, height, radius, fill, border=None, border_width=1.0) -> Pixmap:
     """A rounded rectangle, meant to be stretched into buttons, cards and so on."""
     pm = Pixmap(width, height)
-    x0, y0, x1, y1 = margin, margin, pm.w - margin, pm.h - margin
-    if shadow and margin:
-        drop = margin * 0.3
-        pm.fill(sdf_round_rect(x0, y0 + drop, x1, y1 + drop, radius), "#0b1220",
-                shadow, soft=margin * 0.95)
     if border:
-        pm.fill(sdf_round_rect(x0, y0, x1, y1, radius), border)
+        pm.fill(sdf_round_rect(0, 0, pm.w, pm.h, radius), border)
         w = border_width
-        pm.fill(sdf_round_rect(x0 + w, y0 + w, x1 - w, y1 - w, max(radius - w, 0.0)), fill)
+        pm.fill(sdf_round_rect(w, w, pm.w - w, pm.h - w, max(radius - w, 0.0)), fill)
     else:
-        pm.fill(sdf_round_rect(x0, y0, x1, y1, radius), fill)
+        pm.fill(sdf_round_rect(0, 0, pm.w, pm.h, radius), fill)
     return pm
 
 
@@ -1521,7 +1510,7 @@ class PowerArt:
 # of a second.
 # --------------------------------------------------------------------------
 
-MAP_W, MAP_H = 1060, 558      # the size the map's coordinates were made for
+MAP_X, MAP_Y, MAP_W, MAP_H = 50, -13, 1060, 608      # the part of the map that is always shown
 
 
 class Raster:
@@ -1675,15 +1664,16 @@ def read_shapes(data: bytes) -> list:
 def map_view(width: int, height: int) -> tuple[float, float, float]:
     """(scale, x, y) that make the map fill a window of this size."""
     scale = max(width / MAP_W, height / MAP_H)
-    return scale, (width - MAP_W * scale) / 2, (height - MAP_H * scale) / 2
+    return (scale, (width - MAP_W * scale) / 2 - MAP_X * scale,
+            (height - MAP_H * scale) / 2 - MAP_Y * scale)
 
 
 def map_grid() -> tuple[list, list]:
-    """The lines on the map, as (degrees, position): longitudes and latitudes."""
+    """Where the lines on the map go, every 30 degrees: x positions and y positions."""
     def north(latitude):
         return 177 * math.log(math.tan(math.pi / 4 + math.radians(latitude) / 2))
-    return ([(d, 648 + math.radians(d - 18) * 177) for d in range(-150, 181, 30)],
-            [(d, 273 + north(33) - north(d)) for d in range(-30, 61, 30)])
+    return ([648 + math.radians(d - 18) * 177 for d in range(-180, 181, 30)],
+            [273 + north(33) - north(d) for d in range(-60, 61, 30)])
 
 
 def draw_world(width: int, height: int, c: dict) -> bytes:
@@ -1705,8 +1695,8 @@ def draw_world(width: int, height: int, c: dict) -> bytes:
     across, down = map_grid()
     draw(wide, c["shallow"])
     draw(near, c["shallow2"])
-    draw([[(x, -90), (x, MAP_H + 90)] for _, x in across]
-         + [[(-90, y), (MAP_W + 90, y)] for _, y in down], c["grid"], 0.6, closed=False)
+    draw([[(x, -90), (x, 700)] for x in across]
+         + [[(-90, y), (1250, y)] for y in down], c["grid"], 0.6, closed=False)
     draw(land, c["land"])
     draw(land, c["coast"], 0.9)
     draw(borders, c["land_border"], 0.6, closed=False)
@@ -2052,52 +2042,46 @@ THEMES = {
     "light": {
         # The map
         "sea": "#f6f9f8", "shallow": "#d8eaf0", "shallow2": "#bfdde7", "grid": "#8fa9b3",
-        "grid_text": "#5c7682", "land": "#f3e2ae", "coast": "#a88f4d",
-        "land_border": "#cdb673", "pin": "#1a2b35", "pin_halo": "#f8f3df",
-        "route": "#0a72c2", "route_fg": "#ffffff",
-        # The panel on the left, and the bar at the bottom
-        "panel": "#ffb936", "panel_text": "#331a00", "panel_muted": "#6e4405",
-        "panel_field": "#f5a81c", "panel_field_on": "#eb9c0d",
-        "go": "#0a72c2", "go_hover": "#1a82d2", "go_press": "#085c9e", "on_go": "#ffffff",
-        "bar": "#35c3ec", "bar_text": "#04263a", "bar_muted": "#0b4a63",
-        "bar_on": "#1ba9d4", "bar_warn": "#8c1d04",
+        "land": "#f3e2ae", "coast": "#a88f4d", "land_border": "#cdb673",
+        "pin": "#14294a", "pin_halo": "#f8f3df", "route": "#c44803", "route_fg": "#ffffff",
+        # The dark blue cards on it: status, menu, and the dock with the controls
+        "panel": "#14294a", "panel_text": "#ffffff", "panel_muted": "#b9cbe2",
+        "panel_line": "#2f4a74", "panel_hover": "#24406c", "panel_on": "#35558a",
+        "panel_warn": "#ffb46b", "seg": "#0b1b34", "seg_on": "#ffffff", "seg_on_text": "#14294a",
+        "go": "#ffb936", "go_hover": "#ffc65c", "go_press": "#eba21a", "on_go": "#2b1500",
         # The sheet with the server list, the log or the settings, and dialogs
-        "surface": "#fff4da", "surface2": "#fdeabf", "surface3": "#f9dda0",
-        "border": "#efd39a", "border_strong": "#d0ab62",
-        "text": "#331a00", "muted": "#74501c", "disabled": "#b79d72",
-        "accent": "#0a72c2", "accent_hover": "#1a82d2", "accent_press": "#085c9e",
-        "on_accent": "#ffffff", "current": "#085c9e",
+        "surface": "#fff8e8", "surface2": "#fbecca", "surface3": "#f5dfae",
+        "border": "#ecd7a6", "border_strong": "#c9ae74",
+        "text": "#14294a", "muted": "#55617a", "disabled": "#a3a08f",
+        "accent": "#b84304", "current": "#b84304",
         "red": "#c5321f", "red_text": "#b02815", "red_tint": "#fbd8c8",
-        "sel_bg": "#b5e6f8", "sel_fg": "#04263a", "stripe": "#ffefcb",
+        "sel_bg": "#e3edfb", "sel_fg": "#14294a", "stripe": "#fdf2da",
         "banner_bg": "#ffe1d2", "banner_fg": "#5c1a08", "banner_border": "#e9a287",
-        "info_bg": "#d3f1fb", "info_fg": "#04263a", "info_border": "#7fd3ee",
+        "info_bg": "#dceafb", "info_fg": "#14294a", "info_border": "#9dbbe0",
     },
     "dark": {
         "sea": "#0d212d", "shallow": "#12303f", "shallow2": "#184152", "grid": "#34525f",
-        "grid_text": "#7f9ba8", "land": "#62563a", "coast": "#97824d",
-        "land_border": "#7a6b45", "pin": "#f7e8c2", "pin_halo": "#22251f",
-        "route": "#ffb936", "route_fg": "#331a00",
-        "panel": "#17394b", "panel_text": "#ffe3b0", "panel_muted": "#a5c1ce",
-        "panel_field": "#214a60", "panel_field_on": "#2a5870",
-        "go": "#ffb936", "go_hover": "#ffc65c", "go_press": "#eba21a", "on_go": "#331a00",
-        "bar": "#0a2a3a", "bar_text": "#e9f6fc", "bar_muted": "#8fb4c5",
-        "bar_on": "#1a4b62", "bar_warn": "#ffb46b",
-        "surface": "#122c3a", "surface2": "#193746", "surface3": "#234759",
-        "border": "#28495a", "border_strong": "#48697a",
-        "text": "#e9f1f4", "muted": "#9db5c0", "disabled": "#5f7a87",
-        "accent": "#ffb936", "accent_hover": "#ffc65c", "accent_press": "#eba21a",
-        "on_accent": "#331a00", "current": "#ffb936",
+        "land": "#62563a", "coast": "#97824d", "land_border": "#7a6b45",
+        "pin": "#f7e8c2", "pin_halo": "#22251f", "route": "#ffb936", "route_fg": "#2b1500",
+        "panel": "#1d3a63", "panel_text": "#ffffff", "panel_muted": "#b4c8e2",
+        "panel_line": "#3a5a8a", "panel_hover": "#2b4d7f", "panel_on": "#3b629c",
+        "panel_warn": "#ffb46b", "seg": "#112644", "seg_on": "#ffffff", "seg_on_text": "#14294a",
+        "go": "#ffb936", "go_hover": "#ffc65c", "go_press": "#eba21a", "on_go": "#2b1500",
+        "surface": "#14263f", "surface2": "#1c3252", "surface3": "#274368",
+        "border": "#2b4467", "border_strong": "#4b6890",
+        "text": "#eaf1fa", "muted": "#a4b6cf", "disabled": "#64799a",
+        "accent": "#ffb936", "current": "#ffb936",
         "red": "#f0705c", "red_text": "#ff9180", "red_tint": "#46272a",
-        "sel_bg": "#1f5f7d", "sel_fg": "#ffffff", "stripe": "#153140",
+        "sel_bg": "#2d5084", "sel_fg": "#ffffff", "stripe": "#182c48",
         "banner_bg": "#43281f", "banner_fg": "#ffd2bf", "banner_border": "#7c4a38",
-        "info_bg": "#15465b", "info_fg": "#e3f6fd", "info_border": "#2f7390",
+        "info_bg": "#1d4470", "info_fg": "#e6f0fc", "info_border": "#4775ab",
     },
 }
 
 
-def paint_title_bar(window, c: dict, dark: bool) -> None:
-    """Give the window's title bar the color of the bottom bar (Windows 11), or at least
-    make it light or dark (Windows 10)."""
+def paint_title_bar(window, c: dict) -> None:
+    """Give the window's title bar the dark blue of the cards (Windows 11), or at least
+    make it dark (Windows 10)."""
     if not IS_WINDOWS:
         return
 
@@ -2118,10 +2102,10 @@ def paint_title_bar(window, c: dict, dark: bool) -> None:
             return dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(value),
                                                 ctypes.sizeof(value)) == 0
         # DWMWA_USE_IMMERSIVE_DARK_MODE (its new number, or else the old one)
-        if not set_attribute(20, 1 if dark else 0):
-            set_attribute(19, 1 if dark else 0)
-        set_attribute(35, colorref(c["bar"]))          # DWMWA_CAPTION_COLOR
-        set_attribute(36, colorref(c["bar_text"]))     # DWMWA_TEXT_COLOR
+        if not set_attribute(20, 1):
+            set_attribute(19, 1)
+        set_attribute(35, colorref(c["panel"]))        # DWMWA_CAPTION_COLOR
+        set_attribute(36, colorref(c["panel_text"]))   # DWMWA_TEXT_COLOR
     except Exception:
         pass
 
@@ -2188,17 +2172,16 @@ class Skin:
         self.f_strong = make(10, True)
         self.f_small_strong = make(9, True)
         self.f_brand = make(12, True)
-        self.f_status = make(-29, True)      # "Connected"
+        # "Connected", and smaller ones for longer texts
+        self.f_status = [make(-size, True) for size in (30, 26, 22)]
         self.f_sheet = make(-20, True)       # "Server list"
         self.f_text = make(-14)
-        self.f_go = make(-14, True)
+        self.f_text_strong = make(-14, True)
+        self.f_place = make(-19, True)       # the country in the dock
+        self.f_go = make(-17, True)
         self.f_option = make(-15)
         self.f_option_on = make(-15, True)
-        self.f_heading = make(-13, True)     # "Use the VPN for", "Location"
-        self.f_bar = make(-13)
-        self.f_bar_strong = make(-13, True)
         self.f_pin = make(-13, True)         # the pings on the map
-        self.f_grid = make(-11)
         self.f_mono = tkfont.Font(root=root, family=mono, size=9)
 
     # ---- generated image elements -------------------------------------------
@@ -2223,80 +2206,94 @@ class Skin:
             self.images[T, key] = image
             return image
 
-        def panel(key, radius, fill, border=None, margin=0, shadow=0.0, middle=48):
-            """A rounded panel picture: drawn small, then given a wide flat
-            middle (see Pixmap.stretched) so Tk can stretch it cheaply."""
-            size = 2 * (radius + margin) + 2
-            small = panel_pixmap(size, size, radius, fill, border, line, margin, shadow)
+        # Buttons and other rounded parts, by how round they are
+        def nine(radius):
+            side = 2 * px(radius) + 2
+            return dict(border=px(radius) + 1, padding=0, sticky="nsew", width=side, height=side)
+
+        def box(key, fill, border=None, radius=8, middle=48):
+            """A rounded box: drawn small, then given a wide flat middle (see
+            Pixmap.stretched) so Tk can stretch it cheaply."""
+            size = 2 * px(radius) + 2
+            small = panel_pixmap(size, size, px(radius), fill, border, line)
             return keep(key, small.stretched(px(middle), px(middle)))
 
-        # Big rounded areas: the panel, the sheet, recessed parts and the banners
-        r = px(4)
-        nine = dict(border=r + 1, padding=0, sticky="nsew", width=2 * r + 2, height=2 * r + 2)
-        for name, fill, border in (
-                ("Panel", c["panel"], None), ("Card", c["surface"], c["border_strong"]),
-                ("Inset", c["surface2"], None),
-                ("Banner", c["banner_bg"], c["banner_border"]),
-                ("Info", c["info_bg"], c["info_border"])):
-            self._element(f"{T}.{name}.bg", panel(name, r, fill, border, middle=160), **nine)
+        def clear(key, radius=8):
+            side = 2 * px(radius) + 2 + px(48)
+            return keep(key, Pixmap(side, side))
 
-        # Buttons and the location box
-        size = 2 * r + 2 + px(48)
-
-        def box(key, fill, border=None):
-            return panel(key, r, fill, border)
-
+        self._element(f"{T}.Inset.bg", box("inset", c["surface2"], middle=160), **nine(8))
         self._element(f"{T}.Btn.bg", box("btn", c["surface2"], c["border"]),
                       ("disabled", box("btn_d", c["surface"], c["border"])),
                       ("pressed", box("btn_p", c["surface3"], c["border_strong"])),
                       ("active", box("btn_a", c["surface3"], c["border_strong"])),
-                      ("focus", box("btn_f", c["surface2"], c["accent"])), **nine)
-        self._element(f"{T}.Primary.bg", box("pri", c["accent"]),
+                      ("focus", box("btn_f", c["surface2"], c["accent"])), **nine(8))
+        for style in ("Banner", "Info"):          # the buttons on a banner
+            key = style.lower()
+            back, text, edge = c[key + "_bg"], c[key + "_fg"], c[key + "_border"]
+            self._element(f"{T}.{style}.bg", box(key, mix(back, text, 0.06), edge),
+                          ("disabled", box(key + "_d", back, edge)),
+                          ("pressed", box(key + "_p", mix(back, text, 0.2), edge)),
+                          ("active", box(key + "_a", mix(back, text, 0.13), edge)),
+                          ("focus", box(key + "_f", mix(back, text, 0.06), text)), **nine(8))
+        self._element(f"{T}.Primary.bg", box("pri", c["go"]),
                       ("disabled", box("pri_d", c["surface3"])),
-                      ("pressed", box("pri_p", c["accent_press"])),
-                      ("active", box("pri_a", c["accent_hover"])),
-                      ("focus", box("pri_f", c["accent"], c["text"])),
-                      **nine)
+                      ("pressed", box("pri_p", c["go_press"])),
+                      ("active", box("pri_a", c["go_hover"])),
+                      ("focus", box("pri_f", c["go"], c["text"])), **nine(8))
         self._element(f"{T}.Danger.bg",
                       box("dng", c["surface"], mix(c["red"], c["surface"], 0.5)),
                       ("pressed", box("dng_p", c["red_tint"], c["red"])),
                       ("active", box("dng_a", c["red_tint"], c["red"])),
-                      ("focus", box("dng_f", c["surface"], c["red"])), **nine)
-        self._element(f"{T}.Ghost.bg", keep("ghost", Pixmap(size, size)),
+                      ("focus", box("dng_f", c["surface"], c["red"])), **nine(8))
+        self._element(f"{T}.Ghost.bg", clear("ghost"),
                       ("pressed", box("ghost_p", c["surface3"])),
-                      ("active", box("ghost_a", c["surface2"])), **nine)
-        # The panel's big button (blue; quieter for "Cancel"), and the bottom bar's buttons
-        self._element(f"{T}.Go.bg", box("go", c["go"]),
-                      ("disabled", box("go_d", c["panel_field"])),
-                      ("pressed", box("go_p", c["go_press"])),
-                      ("active", box("go_a", c["go_hover"])),
-                      ("focus", box("go_f", c["go"], c["panel_text"])), **nine)
-        quiet = c["panel_field"], mix(c["panel_field_on"], c["panel_text"], 0.25)
-        self._element(f"{T}.Quiet.bg", box("quiet", *quiet),
-                      ("pressed", box("quiet_p", c["panel_field_on"], c["panel_text"])),
-                      ("active", box("quiet_a", c["panel_field_on"], quiet[1])),
-                      ("focus", box("quiet_f", c["panel_field"], c["panel_text"])), **nine)
-        self._element(f"{T}.Nav.bg", keep("nav", Pixmap(size, size)),
-                      ("pressed", box("nav_p", c["bar_on"])),
-                      ("active", box("nav_a", mix(c["bar"], c["bar_on"], 0.5))),
-                      ("focus", box("nav_f", c["bar"], c["bar_text"])), **nine)
-        self._element(f"{T}.NavOn.bg", box("nav_on", c["bar_on"]),
-                      ("focus", box("nav_on_f", c["bar_on"], c["bar_text"])), **nine)
-        self._element(f"{T}.Field.bg", box("field", c["panel_field"]),
-                      ("focus", box("field_f", c["panel_field"], c["panel_text"])),
-                      ("active", box("field_a", c["panel_field_on"])), **nine)
+                      ("active", box("ghost_a", c["surface2"])), **nine(8))
+        # In the dock: the big button (quieter for "Cancel"), the switch between
+        # "Everything" and "Discord only", and the location box
+        self._element(f"{T}.Go.bg", box("go", c["go"], radius=10),
+                      ("disabled", box("go_d", c["panel_hover"], radius=10)),
+                      ("pressed", box("go_p", c["go_press"], radius=10)),
+                      ("active", box("go_a", c["go_hover"], radius=10)),
+                      ("focus", box("go_f", c["go"], c["panel_text"], radius=10)), **nine(10))
+        self._element(f"{T}.Quiet.bg", box("quiet", c["panel_hover"], c["panel_muted"], 10),
+                      ("disabled", box("quiet_d", c["panel_hover"], radius=10)),
+                      ("pressed", box("quiet_p", c["panel_on"], c["panel_text"], 10)),
+                      ("active", box("quiet_a", c["panel_on"], c["panel_muted"], 10)),
+                      ("focus", box("quiet_f", c["panel_hover"], c["panel_text"], 10)),
+                      **nine(10))
+        self._element(f"{T}.Seg.bg", box("seg", c["seg"], radius=11), **nine(11))
+        self._element(f"{T}.Option.bg", clear("option"),
+                      ("disabled", clear("option_d")),
+                      ("active", box("option_a", c["panel_hover"])),
+                      ("focus", box("option_f", c["seg"], c["panel_muted"])), **nine(8))
+        self._element(f"{T}.OptionOn.bg", box("option_on", c["seg_on"]),
+                      ("focus", box("option_on_f", c["seg_on"], c["go"])), **nine(8))
+        self._element(f"{T}.Field.bg", clear("field"),
+                      ("active", box("field_a", c["panel_hover"])),
+                      ("focus", box("field_f", c["panel"], c["panel_muted"])), **nine(8))
         self._element(f"{T}.Combo.arrow",
-                      keep("chevron", chevron_pixmap(px(30), px(14), c["panel_text"],
-                                                     max(1.5, 1.6 * self.scale))), sticky="")
+                      keep("chevron", chevron_pixmap(px(30), px(16), c["panel_text"],
+                                                     max(1.6, 2.0 * self.scale))), sticky="")
+        # The menu at the top right
+        self._element(f"{T}.Nav.bg", clear("nav"),
+                      ("pressed", box("nav_p", c["panel_on"])),
+                      ("active", box("nav_a", c["panel_hover"])),
+                      ("focus", box("nav_f", c["panel"], c["panel_muted"])), **nine(8))
+        self._element(f"{T}.NavOn.bg", box("nav_on", c["panel_on"]),
+                      ("focus", box("nav_on_f", c["panel_on"], c["panel_text"])), **nine(8))
 
-        # "Everything" / "Discord only": a ring, filled in for the chosen one
-        d = px(18)
-        for key, color, inner in (("option", c["panel_muted"], 1.6), ("option_a", c["go"], 1.6),
-                                  ("option_on", c["go"], 5.5)):
+        # Next to the status: a ring while the VPN is off, filled in while it is on
+        d = px(14)
+        for key, color, inner in (("idle", c["panel_muted"], 2.0), ("busy", c["go"], 2.0),
+                                  ("on", c["go"], 9.0), ("error", c["panel_warn"], 4.5)):
             dot = Pixmap(d, d)
-            dot.fill(sdf_circle(d / 2, d / 2, 8.5 * self.scale), color)
-            dot.fill(sdf_circle(d / 2, d / 2, (8.5 - inner) * self.scale), c["panel"])
-            keep(key, dot)
+            dot.fill(sdf_circle(d / 2, d / 2, 6.5 * self.scale), color)
+            if inner < 6.5:
+                dot.fill(sdf_circle(d / 2, d / 2, (6.5 - inner) * self.scale), c["panel"])
+            keep("dot_" + key, dot)
+        self.images[T, "power"] = PowerArt(px(24), px(24) / 2, 0.68).render(
+            self.root, [], c["on_go"])
 
         # On/off switches
         w, h = px(36), px(20)
@@ -2326,14 +2323,14 @@ class Skin:
                       border=r, padding=0, sticky="nsew", width=2 * r, height=px(28))
 
     def flag(self, code: str) -> tk.PhotoImage | str:
-        """The country's flag for the panel ("" if there is none)."""
+        """The country's flag for the dock ("" if there is none)."""
         key = "flag", code
         if key not in self.images:
             if self._flags is None:
                 self._flags = read_flags()
-            w, h = self.px(26), self.px(19.5)
+            w, h = self.px(46), self.px(34.5)
             self.images[key] = photo_from_rgba(
-                self.root, w, h, flag_rgba(self._flags[code], w, h, self.px(2))
+                self.root, w, h, flag_rgba(self._flags[code], w, h, self.px(5))
             ) if code in self._flags else ""
         return self.images[key]
 
@@ -2371,16 +2368,14 @@ class Skin:
         def rounded(element):
             return [("Panel.background", {"sticky": "nsew"}), (element, {"sticky": "nsew"})]
         st.configure("TFrame", background=c["surface"])
-        for name in ("Panel", "Card", "Banner", "Info"):       # these lie on the map
-            st.layout(f"{name}.TFrame", rounded(f"{T}.{name}.bg"))
-            st.configure(f"{name}.TFrame", background=c["sea"])
-        st.configure("PanelFill.TFrame", background=c["panel"])
-        st.configure("Bar.TFrame", background=c["bar"])
-        st.configure("Notices.TFrame", background=c["sea"])
+        st.configure("Panel.TFrame", background=c["panel"])
+        st.configure("PanelLine.TFrame", background=c["panel_line"])
+        st.layout("Seg.TFrame", rounded(f"{T}.Seg.bg"))
+        st.configure("Seg.TFrame", background=c["panel"])
         st.layout("Inset.TFrame", rounded(f"{T}.Inset.bg"))
         st.configure("Inset.TFrame", background=c["surface"])
-        st.configure("BannerFill.TFrame", background=c["banner_bg"])
-        st.configure("InfoFill.TFrame", background=c["info_bg"])
+        st.configure("Banner.TFrame", background=c["banner_bg"])
+        st.configure("Info.TFrame", background=c["info_bg"])
 
         # Text (without the border that clam draws around labels, so that text lines up
         # with the buttons above and below it)
@@ -2393,16 +2388,11 @@ class Skin:
         st.configure("Brand.TLabel", font=self.f_brand)
         st.configure("Link.TLabel", foreground=c["accent"], font=self.f_small)
         for style, color, font in (
-                ("PanelStatus", c["panel_text"], self.f_status),
+                ("PanelStatus", c["panel_text"], self.f_status[0]),
                 ("PanelText", c["panel_muted"], self.f_text),
-                ("PanelHeading", c["panel_muted"], self.f_heading),
-                ("PanelPlace", c["panel_text"], self.f_option),
-                ("PanelPing", c["panel_text"], self.f_option_on),
-                ("BarKey", c["bar_muted"], self.f_bar),
-                ("BarValue", c["bar_text"], self.f_bar_strong),
-                ("BarWarn", c["bar_warn"], self.f_bar_strong)):
-            st.configure(f"{style}.TLabel", foreground=color, font=font,
-                         background=c["bar"] if style.startswith("Bar") else c["panel"])
+                ("PanelValue", c["panel_text"], self.f_text_strong),
+                ("PanelWarn", c["panel_warn"], self.f_text_strong)):
+            st.configure(f"{style}.TLabel", foreground=color, font=font, background=c["panel"])
         st.configure("Banner.TLabel", background=c["banner_bg"], foreground=c["banner_fg"],
                      font=self.f_small)
         st.configure("BannerTitle.TLabel", background=c["banner_bg"],
@@ -2428,31 +2418,31 @@ class Skin:
         for style, color in (("Go", c["on_go"]), ("Quiet", c["panel_text"])):
             st.layout(f"{style}.TButton", button(f"{T}.{style}.bg"))
             st.configure(f"{style}.TButton", background=c["panel"], foreground=color,
-                         font=self.f_go, padding=(px(14), px(11)))
+                         font=self.f_go, padding=(px(14), px(10)), space=px(10))
             st.map(f"{style}.TButton", foreground=[("disabled", c["panel_muted"])])
-        for style, font in (("Option", self.f_option), ("OptionOn", self.f_option_on)):
-            st.layout(f"{style}.TButton", [("Button.background", {"sticky": "nsew"}),
-                                           ("Button.padding", {"sticky": "nsew", "children": [
-                                               ("Button.label", {"sticky": "nsew"})]})])
-            st.configure(f"{style}.TButton", background=c["panel"], foreground=c["panel_text"],
-                         font=font, padding=(0, px(6)), anchor="w", space=px(10), width=0)
-            st.map(f"{style}.TButton", foreground=[("disabled", c["panel_muted"])])
+        for style, color, font in (("Option", c["panel_muted"], self.f_option),
+                                   ("OptionOn", c["seg_on_text"], self.f_option_on)):
+            st.layout(f"{style}.TButton", button(f"{T}.{style}.bg"))
+            st.configure(f"{style}.TButton", background=c["seg"], foreground=color, font=font,
+                         padding=(px(17), px(12)), width=0)
+            st.map(f"{style}.TButton", foreground=[
+                ("disabled", mix(c["panel_muted"], c["seg"], 0.55))])
         for style in ("Nav", "NavOn"):
             st.layout(f"{style}.TButton", button(f"{T}.{style}.bg"))
-            st.configure(f"{style}.TButton", background=c["bar"], foreground=c["bar_text"],
-                         font=self.f_bar_strong, padding=(px(12), px(6)), width=0)
-        st.layout("Banner.TButton", button(f"{T}.Btn.bg"))
-        st.configure("Banner.TButton", background=c["banner_bg"])
-        st.layout("Info.TButton", button(f"{T}.Btn.bg"))
-        st.configure("Info.TButton", background=c["info_bg"])
+            st.configure(f"{style}.TButton", background=c["panel"], foreground=c["panel_text"],
+                         font=self.f_text_strong, padding=(px(14), px(8)), width=0)
+        for style, key in (("Banner", "banner"), ("Info", "info")):
+            st.layout(f"{style}.TButton", button(f"{T}.{style}.bg"))
+            st.configure(f"{style}.TButton", background=c[key + "_bg"],
+                         foreground=c[key + "_fg"])
         st.layout("InfoPrimary.TButton", button(f"{T}.Primary.bg"))
-        st.configure("InfoPrimary.TButton", background=c["info_bg"], foreground=c["on_accent"],
+        st.configure("InfoPrimary.TButton", background=c["info_bg"], foreground=c["on_go"],
                      font=self.f_strong)
         st.layout("Ghost.TButton", button(f"{T}.Ghost.bg"))
         st.configure("Ghost.TButton", foreground=c["muted"], font=self.f_small, padding=small)
         # Buttons in the "close?" dialog
         st.layout("SmallPrimary.TButton", button(f"{T}.Primary.bg"))
-        st.configure("SmallPrimary.TButton", foreground=c["on_accent"], font=self.f_strong)
+        st.configure("SmallPrimary.TButton", foreground=c["on_go"], font=self.f_strong)
         st.layout("SmallDanger.TButton", button(f"{T}.Danger.bg"))
         st.configure("SmallDanger.TButton", foreground=c["red_text"], font=self.f_strong)
 
@@ -2477,8 +2467,8 @@ class Skin:
                 ("Combobox.padding", {"expand": "1", "sticky": "nsew", "children": [
                     ("Combobox.textarea", {"sticky": "nsew"})]})]})])
         st.configure("TCombobox", background=c["panel"], foreground=c["panel_text"],
-                     fieldbackground=c["panel_field"], selectbackground=c["panel_field"],
-                     selectforeground=c["panel_text"], padding=(px(10), px(7), px(2), px(7)))
+                     fieldbackground=c["panel"], selectbackground=c["panel"],
+                     selectforeground=c["panel_text"], padding=(px(7), px(3), 0, px(3)))
         st.map("TCombobox", background=[], fieldbackground=[], bordercolor=[],
                foreground=[("disabled", c["panel_muted"])], arrowcolor=[],
                selectbackground=[], selectforeground=[])
@@ -2537,9 +2527,9 @@ class Skin:
 
 
 class Chart(tk.Canvas):
-    """The map in the window: a dot with the lowest ping for every country that has
-    servers, and the line from you to the server. The panel, the banners and the server
-    list are placed on top of it (see App._arrange)."""
+    """The map that fills the window: a dot with the lowest ping for every country that
+    has servers, and the line from you to the server. The other parts of the window lie
+    on it as cards (see put() and App._arrange)."""
 
     TRAVEL_MS = 1700          # how long the dot takes along the line while connecting
 
@@ -2553,12 +2543,14 @@ class Chart(tk.Canvas):
         self.places: dict = {}                # code -> (name, lowest ping or None, servers)
         self.target: tuple | None = None      # (code, name, ping) of the server
         self.kind = "idle"                    # idle, busy, on or error
-        self.left_edge = 0                    # dots don't go left of this (the panel is there)
-        self.covered = False                  # the server list, log or settings is on top
+        self.busy_since = 0.0
+        self.windows: dict = {}               # card -> the canvas item with its contents
+        self.cards: dict = {}                 # card -> ((x0, y0, x1, y1), color, edge color)
+        self.moved = False                    # a card changed since the last refresh()
         self.view: tuple | None = None        # map_view() of the picture that is shown
         self.size = (0, 0)
         self.pictures: dict = {}              # dots and so on, per theme
-        self.live: list = []                  # pictures in use for the line and the labels
+        self.line_photo = None
         self.pins: dict = {}                  # code -> (x, y) on the canvas
         self.hovered = ""
         self.path: list = []                  # the line, as points at equal distances
@@ -2618,6 +2610,62 @@ class Chart(tk.Canvas):
             self.refresh()
         self.after(15, finish)
 
+    # ---- the cards on the map -----------------------------------------------------
+
+    def put(self, name: str, window, box: tuple | None, color="", edge="") -> int:
+        """Show a part of the window on the map, on a card with round corners. box is its
+        left, top, width and height (height 0: what the contents need), or None to take it
+        away. Returns where the card ends at the bottom."""
+        tag = "card-" + name
+        if name not in self.windows:
+            self.windows[name] = self.create_window(0, 0, window=window, anchor="nw",
+                                                    state="hidden")
+        item = self.windows[name]
+        if box is None:
+            if self.cards.pop(name, None):
+                self.itemconfigure(item, state="hidden")
+                self.delete(tag)
+                self.moved = True
+            return 0
+        # The contents are a plain rectangle, just small enough to fit inside the corners.
+        px = self.skin.px
+        inset = px(5)
+        x, y, width, height = box
+        bottom = y + (height or window.winfo_reqheight() + 2 * inset)
+        card = ((x, y, x + width, bottom), color, edge)
+        if self.cards.get(name) != card:
+            self.cards[name] = card
+            self.moved = True
+            self.delete(tag)
+            self._round_box(card[0], px(14), edge or color, ("cards", tag))
+            if edge:
+                line = max(1, px(1))
+                self._round_box((x + line, y + line, x + width - line, bottom - line),
+                                px(14) - line, color, ("cards", tag))
+        self.coords(item, x + inset, y + inset)
+        self.itemconfigure(item, state="normal", width=width - 2 * inset,
+                           height=height and height - 2 * inset)
+        return bottom
+
+    def settle(self) -> None:
+        """After the cards have been placed: move the dots and labels out of their way."""
+        if self.moved and self.draw_job is None:      # a new map picture does it as well
+            self.refresh()
+
+    def _round_box(self, box, radius: int, color: str, tags) -> None:
+        """A filled box with round corners: a disc in every corner, and boxes between."""
+        key = ("disc", radius, color)
+        if key not in self.pictures:
+            pm = Pixmap(2 * radius, 2 * radius)
+            pm.fill(sdf_circle(radius, radius, radius), color)
+            self.pictures[key] = pm.photo(self)
+        x0, y0, x1, y1 = box
+        for x in (x0, x1 - 2 * radius):
+            for y in (y0, y1 - 2 * radius):
+                self.create_image(x, y, image=self.pictures[key], anchor="nw", tags=tags)
+        self.create_rectangle(x0 + radius, y0, x1 - radius, y1, width=0, fill=color, tags=tags)
+        self.create_rectangle(x0, y0 + radius, x1, y1 - radius, width=0, fill=color, tags=tags)
+
     # ---- dots, labels and the line ----------------------------------------------
 
     def show(self, kind: str, target: tuple | None, places: dict | None = None) -> None:
@@ -2626,24 +2674,36 @@ class Chart(tk.Canvas):
             self.places = places
         elif (kind, target) == (self.kind, self.target):
             return
+        if kind != self.kind:
+            self.busy_since = time.monotonic()
         self.kind, self.target = kind, target
         self.refresh()
-
-    def cover(self, covered: bool) -> None:
-        """Leave out the dots and labels while something big lies on the map."""
-        if covered != self.covered:
-            self.covered = covered
-            self.refresh()
 
     def _spot(self, code: str) -> tuple | None:
         if code not in self.spots or self.view is None:
             return None
         scale, left, top = self.view
         x, y = self.spots[code]
+        x, y = x * scale + left, y * scale + top
         width, height = self.size
-        edge = self.skin.px(20)
-        return (min(max(x * scale + left, self.left_edge), width - edge),
-                min(max(y * scale + top, edge), height - edge))
+        edge, away = self.skin.px(20), self.skin.px(13)
+
+        def inside(x, y, box):
+            return box[0] - away < x < box[2] + away and box[1] - away < y < box[3] + away
+        x, y = min(max(x, edge), width - edge), min(max(y, edge), height - edge)
+        # A dot under a card goes to the nearest side of it. (A banner is only there for a
+        # while: the dots under that stay where they are.)
+        cards = [card[0] for name, card in self.cards.items() if name != "notice"]
+        for box in cards:
+            if inside(x, y, box):
+                sides = [(box[0] - away, y), (box[2] + away, y),
+                         (x, box[1] - away), (x, box[3] + away)]
+                free = [(math.hypot(a - x, b - y), a, b) for a, b in sides
+                        if edge <= a <= width - edge and edge <= b <= height - edge
+                        and not any(inside(a, b, other) for other in cards)]
+                if free:
+                    _, x, y = min(free)
+        return x, y
 
     def _picture(self, key: str) -> tk.PhotoImage:
         if key not in self.pictures:
@@ -2671,37 +2731,45 @@ class Chart(tk.Canvas):
         self.create_text(x, y, text=text, fill=color, font=font, anchor=anchor, tags="live")
 
     def refresh(self) -> None:
-        """Draw everything that is on top of the map picture again."""
+        """Draw the dots, the labels and the line again."""
         self._stop_travel()
         self.delete("live", "hover")
         self.hovered = ""
-        self.live.clear()
+        self.moved = False
         self.pins.clear()
         self.path = []
-        if self.view is None or self.covered:
+        if self.view is None or "sheet" in self.cards:
             return
         px, c = self.skin.px, self.c
-        taken = []            # (x0, y0, x1, y1) of what labels mustn't cover
+        taken = [card[0] for card in self.cards.values()]       # what labels mustn't cover
+
+        def show(spot, radius):
+            """Whether a dot isn't under a banner. If so, labels stay off it as well."""
+            x, y = spot
+            box = (x - radius, y - radius, x + radius, y + radius)
+            free = self._free(box, cards)
+            taken.append(box)
+            return free
+        cards = list(taken)
         code = self.target[0] if self.target else ""
         end, home = self._spot(code), self._spot(self.home)
-        going = self.kind in ("busy", "on") and end is not None
         for name in self.places:
             spot = self._spot(name)
-            if spot is not None:
+            if spot is not None and show(spot, px(5)):
                 self.pins[name] = spot
-                r = px(5)
-                taken.append((spot[0] - r, spot[1] - r, spot[0] + r, spot[1] + r))
-        if home is not None:
-            r = px(8)
-            taken.append((home[0] - r, home[1] - r, home[0] + r, home[1] + r))
+        home_free = home is not None and show(home, px(8))
         if end is not None:
-            taken.append(self._place_tag(end, self._tag_text(*self.target[1:])))
-        if going and home is not None and self.home != code:
+            line = (self.kind in ("busy", "on") and home is not None and self.home != code)
+            tag = self._place_tag(end, self._tag_text(*self.target[1:]),
+                                  leftwards=line and home[0] > end[0])
+            taken.append(tag)
+            show(end, px(8))
+        if end is not None and line:
             self._draw_line(home, end, dashed=self.kind == "busy")
         for name, spot in self.pins.items():
             if name != code:
                 self.create_image(*spot, image=self._picture("pin"), tags="live")
-        if home is not None:
+        if home_free:
             self.create_image(*home, image=self._picture("home"), tags="live")
             self._label(home, "You", c["route"], c["sea"], taken, px(12))
         # The closest countries get their label first; one that has no room gets none
@@ -2712,32 +2780,20 @@ class Chart(tk.Canvas):
                 self._label(self.pins[name], str(ping), c["pin"], c["pin_halo"], taken, px(10))
         if end is not None:
             self.create_image(*end, image=self._picture("target"), tags="live")
-            self._draw_tag(end, self._tag_text(*self.target[1:]), c["route"], c["route_fg"])
-        self._draw_degrees(taken)
+            self._draw_tag(tag, self._tag_text(*self.target[1:]), c["route"], c["route_fg"],
+                           "live")
         if self.kind == "busy":
             self._start_travel(end)
-
-    def _draw_degrees(self, taken) -> None:
-        """The degrees along the edges of the map, where there is room for them."""
-        px, font = self.skin.px, self.skin.f_grid
-        width, height = self.size
-        scale, left, top = self.view
-        across, down = map_grid()
-        places = [(x * scale + left + px(4), height - px(5), "sw", degrees, "WE")
-                  for degrees, x in across if self.left_edge < x * scale + left < width - px(40)]
-        places += [(width - px(6), y * scale + top - px(3), "se", degrees, "SN")
-                   for degrees, y in down if px(20) < y * scale + top < height - px(30)]
-        for x, y, anchor, degrees, letters in places:
-            text = f"{abs(degrees)}°" + (letters[degrees > 0] if degrees else "")
-            x0 = x if anchor == "sw" else x - font.measure(text)
-            if self._free((x0, y - font.metrics("linespace"), x0 + font.measure(text), y), taken):
-                self.create_text(x, y, text=text, anchor=anchor, fill=self.c["grid_text"],
-                                 font=font, tags="live")
+        self.tag_raise("cards")
 
     @staticmethod
     def _free(box, taken) -> bool:
         return all(box[2] <= t[0] or box[0] >= t[2] or box[3] <= t[1] or box[1] >= t[3]
                    for t in taken)
+
+    def _in_window(self, box, margin) -> bool:
+        return (box[0] >= margin and box[1] >= margin and box[2] <= self.size[0] - margin
+                and box[3] <= self.size[1] - margin)
 
     def _label(self, spot, text, color, halo, taken, away) -> None:
         font = self.skin.f_pin
@@ -2748,10 +2804,7 @@ class Chart(tk.Canvas):
                 ("s", 0, -away * 0.7, -width / 2, -away * 0.7 - high),
                 ("n", 0, away * 0.7, -width / 2, away * 0.7)):
             box = (x + x0 - 1, y + y0, x + x0 + width + 1, y + y0 + high)
-            if (box[0] < self.left_edge - self.skin.px(14) or box[2] > self.size[0] - 2
-                    or box[1] < 2 or box[3] > self.size[1] - 2):
-                continue
-            if self._free(box, taken):
+            if self._in_window(box, 2) and self._free(box, taken):
                 taken.append(box)
                 self._words(x + dx, y + dy, anchor, text, color, halo, font)
                 return
@@ -2760,31 +2813,25 @@ class Chart(tk.Canvas):
     def _tag_text(name: str, ping: int | None) -> str:
         return name if ping is None else f"{name} {ping} ms"
 
-    def _place_tag(self, spot, text) -> tuple:
-        """Where the colored label of a dot goes: next to it, inside the window."""
+    def _place_tag(self, spot, text, leftwards=False) -> tuple:
+        """Where the colored label of a dot goes: next to it (on the left if possible, with
+        leftwards), inside the window and not under a card."""
         px = self.skin.px
-        width, height = self.skin.f_pin.measure(text) + px(20), px(27)
-        x, y = spot[0] + px(15), spot[1] - px(31)
-        if x + width > self.size[0] - px(8):
-            x = spot[0] - px(15) - width
-        x = max(x, self.left_edge - px(8))
-        if y < px(8):
-            y = spot[1] + px(12)
-        return x, y, x + width, y + height
+        width, height = self.skin.f_pin.measure(text) + px(20), px(28)
+        x, y = round(spot[0]), round(spot[1])
+        right, left, most = x + px(15), x - px(15) - width, self.size[0] - px(8) - width
+        places = [(a, b, a + width, b + height) for b in (y - px(33), y + px(5))
+                  for a in ((left, right) if leftwards else (right, left))]
+        places += [(min(max(right, px(8)), most), b, min(max(right, px(8)), most) + width,
+                    b + height) for b in (y - px(15) - height, y + px(15))]
+        cards = [card[0] for card in self.cards.values()]
+        return next((box for box in places if self._in_window(box, px(8))
+                     and self._free(box, cards)), places[-2])
 
-    def _draw_tag(self, spot, text, color, text_color, tag="live") -> None:
-        px = self.skin.px
-        x0, y0, x1, y1 = self._place_tag(spot, text)
-        r = px(4)
-        small = panel_pixmap(2 * r + 2, y1 - y0, r, color)
-        photo = small.stretched(max(0, int(x1 - x0) - 2 * r - 2), 0).photo(self)
-        if tag == "live":
-            self.live.append(photo)
-        else:
-            self.hover_photo = photo
-        self.create_image(x0, y0, image=photo, anchor="nw", tags=tag)
-        self.create_text(x0 + px(10), (y0 + y1) / 2, text=text, anchor="w", fill=text_color,
-                         font=self.skin.f_pin, tags=tag)
+    def _draw_tag(self, box, text, color, text_color, tag) -> None:
+        self._round_box(box, self.skin.px(8), color, tag)
+        self.create_text(box[0] + self.skin.px(10), (box[1] + box[3]) / 2, text=text,
+                         anchor="w", fill=text_color, font=self.skin.f_pin, tags=tag)
 
     def _draw_line(self, start, end, dashed: bool) -> None:
         """The curved line from you to the server."""
@@ -2818,19 +2865,17 @@ class Chart(tk.Canvas):
                 raster.ribbon(local[i:i + 10], 2.6 * self.skin.scale)
         else:
             raster.ribbon(local, 2.6 * self.skin.scale)
-        photo = raster.photo(self, self.c["route"])
-        self.live.append(photo)
-        self.create_image(x0, y0, image=photo, anchor="nw", tags="live")
+        self.line_photo = raster.photo(self, self.c["route"])
+        self.create_image(x0, y0, image=self.line_photo, anchor="nw", tags="live")
 
     # ---- the moving dot while connecting -------------------------------------------
 
     def _start_travel(self, end) -> None:
         self.travel_item = self.create_image(0, 0, image=self._picture("traveller"),
                                              state="hidden", tags="live")
-        started = time.monotonic()
 
         def move():
-            t = ((time.monotonic() - started) * 1000 / self.TRAVEL_MS) % 1.0
+            t = ((time.monotonic() - self.busy_since) * 1000 / self.TRAVEL_MS) % 1.0
             if self.path:                          # along the line, gently in and out
                 t = t * t * (3 - 2 * t)
                 x, y = self.path[int(t * (len(self.path) - 1))]
@@ -2873,7 +2918,8 @@ class Chart(tk.Canvas):
             text = self._tag_text(name, ping) + f"  ·  {count} server{'s' if count != 1 else ''}"
             if self.kind in ("busy", "on"):
                 text += "  ·  double-click to switch"
-            self._draw_tag(self.pins[code], text, self.c["pin"], self.c["pin_halo"], "hover")
+            self._draw_tag(self._place_tag(self.pins[code], text), text, self.c["pin"],
+                           self.c["pin_halo"], "hover")
 
     def _click(self, event, twice: bool) -> None:
         code = self._pin_at(event.x, event.y)
@@ -2920,6 +2966,8 @@ SORT_KEYS = {
     "users": (lambda s: s.sessions, False),
     "uptime": (lambda s: s.uptime_ms, True),
 }
+
+CARD_WIDTH = 292          # of the status, in design pixels
 
 COLUMNS = [
     # key, heading, width, anchor
@@ -2993,6 +3041,7 @@ class App:
         self.tray: TrayIcon | None = None
         self.update: dict | None = None     # a newer version GitHub told us about
         self.update_busy = False
+        self.update_shown = False           # the banner about it
         self.update_job = None
         self.countdown_job = None           # counting down to an automatic update
         self.resuming = RESUME_ARG in sys.argv[1:]   # restarted by an update while connected
@@ -3008,7 +3057,7 @@ class App:
         self._build_ui()
         self.set_theme("dark" if self.settings.get("dark") else "light")
         self._set_state("idle", "Not connected", "Loading the list of free servers…")
-        self._update_openvpn_banner()
+        self._arrange()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.after(100, self._poll)
         self.root.after(1000, self._tick)
@@ -3062,79 +3111,99 @@ class App:
         except tk.TclError:
             pass
 
-        # ---------------- the bar at the bottom ----------------
-        bar = ttk.Frame(root, style="Bar.TFrame", padding=(px(18), px(9), px(10), px(9)))
-        bar.pack(side="bottom", fill="x")
-        self.ip_var = tk.StringVar(value="Checking…")
-        self.server_var = tk.StringVar(value="—")
-        self.clock_var = tk.StringVar(value="—")
-        for key, var in (("Your IP address", self.ip_var), ("Server", self.server_var),
-                         ("Connected for", self.clock_var)):
-            ttk.Label(bar, text=key, style="BarKey.TLabel").pack(side="left", padx=(0, px(7)))
-            value = ttk.Label(bar, textvariable=var, style="BarValue.TLabel")
-            value.pack(side="left", padx=(0, px(26)))
-            if var is self.ip_var:
-                self.ip_label = value
-        self.tab_buttons = {}
-        for key, text in (("settings", "Settings"), ("log", "Log"), ("servers", "Server list")):
-            button = ttk.Button(bar, text=text, style="Nav.TButton",
-                                command=lambda k=key: self.show_tab("map" if self.tab == k else k))
-            button.pack(side="right", padx=(px(2), 0))
-            self.tab_buttons[key] = button
-        root.bind("<Escape>", lambda e: self.show_tab("map"))
-
-        # ---------------- the map, with everything else on top of it ----------------
         self.chart = Chart(root, sk, self._pick_country)
-        self.chart.pack(side="top", fill="both", expand=True)
-        self.chart.left_edge = px(18 + 252 + 20)
+        self.chart.pack(fill="both", expand=True)
         self.chart.bind("<Configure>", lambda e: self._arrange(), add="+")
 
-        # ---------------- the panel on the left: status and controls ----------------
-        panel = ttk.Frame(self.chart, style="Panel.TFrame", padding=(px(20), px(18)))
-        self.panel_item = self.chart.create_window(px(18), px(18), window=panel, anchor="nw",
-                                                   width=px(252))
-        inner_width = px(252 - 2 * 20)
-        self.status_var = tk.StringVar()
-        ttk.Label(panel, textvariable=self.status_var, style="PanelStatus.TLabel",
-                  wraplength=inner_width, justify="left").pack(fill="x")
-        self.detail_var = tk.StringVar()
-        ttk.Label(panel, textvariable=self.detail_var, style="PanelText.TLabel", justify="left",
-                  wraplength=inner_width).pack(fill="x", pady=(px(4), px(16)))
-        self.action_btn = ttk.Button(panel, text="Connect", style="Go.TButton",
-                                     command=self.primary_action)
-        self.action_btn.pack(fill="x")
+        # ---------------- the dock at the bottom: where, what for, and the button ----
+        # (made first, so that the Tab key gets there first)
+        dock = self.dock = ttk.Frame(self.chart, style="Panel.TFrame",
+                                     padding=(px(19), 0, px(9), 0))
+        dock.rowconfigure(0, weight=1)
+        dock.columnconfigure(1, weight=1)
+        self.place_flag = ttk.Label(dock, style="PanelText.TLabel", cursor="hand2")
+        self.place_flag.grid(row=0, column=0)
+        place = ttk.Frame(dock, style="Panel.TFrame")
+        place.grid(row=0, column=1, sticky="w")
+        # The country the VPN goes to. It is the list to choose another one from, as well.
+        self.country_var = tk.StringVar(value=ANY_COUNTRY)
+        self.place_var = tk.StringVar()
+        self.place_box = ttk.Frame(place, style="Panel.TFrame", height=px(34))
+        self.place_box.pack_propagate(False)
+        self.place_box.pack(anchor="w")
+        self.country_box = ttk.Combobox(
+            self.place_box, textvariable=self.place_var, height=12, state="readonly",
+            values=[ANY_COUNTRY], font=sk.f_place, cursor="hand2",
+            postcommand=lambda: root.after_idle(self._mark_country))
+        self.country_box.pack(fill="both", expand=True)
+        self.country_box.bind("<<ComboboxSelected>>", lambda e: self._choose_country())
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.country_box.bind(sequence, lambda e: "break")   # don't change it by accident
+        self.place_detail = tk.StringVar()
+        place_label = ttk.Label(place, textvariable=self.place_detail, style="PanelText.TLabel",
+                                padding=(px(8), 0, 0, 0), cursor="hand2")
+        place_label.pack(anchor="w")
+        for label in (self.place_flag, place_label):
+            label.bind("<Button-1>", lambda e: self._open_countries())
 
-        def heading(text):
-            label = ttk.Label(panel, text=text, style="PanelHeading.TLabel")
-            label.pack(anchor="w", pady=(px(24), px(4)))
-            return label
-        self.panel_headings = [heading("Use the VPN for")]
+        modes = ttk.Frame(dock, style="Seg.TFrame", padding=px(5))
+        modes.grid(row=0, column=2, padx=(px(12), px(26)))
         self.mode_buttons = {}
         for key, text in (("all", "Everything"), ("discord", "Discord only")):
-            button = ttk.Button(panel, text=text, style="Option.TButton", compound="left",
-                                cursor="hand2", command=lambda k=key: self.set_mode(k))
-            button.pack(fill="x")
-            button.bind("<Enter>", lambda e: self._show_mode(e.widget))
-            button.bind("<Leave>", lambda e: self._show_mode())
+            button = ttk.Button(modes, text=text, style="Option.TButton", cursor="hand2",
+                                command=lambda k=key: self.set_mode(k))
+            column = len(self.mode_buttons)
+            button.grid(row=0, column=column, sticky="ew")
+            modes.columnconfigure(column, minsize=sk.f_option_on.measure(text) + px(40))
             self.mode_buttons[key] = button
         if not SPLIT_SUPPORTED:
             self.mode_buttons["discord"].state(["disabled"])
+        self.action_btn = ttk.Button(dock, text="Connect", style="Go.TButton", compound="left",
+                                     cursor="hand2", command=self.primary_action)
+        self.action_btn.grid(row=0, column=3, sticky="ew", ipady=px(8))
+        dock.columnconfigure(3, minsize=px(206))
 
-        # Where the VPN goes: the server's country, and under it how it is chosen
-        self.panel_headings.append(heading("Location"))
-        place = ttk.Frame(panel, style="PanelFill.TFrame")
-        place.pack(fill="x", pady=(px(2), px(10)))
-        self.place_flag = ttk.Label(place, style="PanelPlace.TLabel")
-        self.place_flag.pack(side="left")
-        self.place_ping = ttk.Label(place, style="PanelPing.TLabel")
-        self.place_ping.pack(side="right")
-        self.place_name = ttk.Label(place, style="PanelPlace.TLabel")
-        self.place_name.pack(side="left")
-        self.country_var = tk.StringVar(value=ANY_COUNTRY)
-        self.country_box = ttk.Combobox(panel, textvariable=self.country_var, height=12,
-                                        state="readonly", values=[ANY_COUNTRY], font=sk.f_text)
-        self.country_box.pack(fill="x")
-        self.country_box.bind("<<ComboboxSelected>>", lambda e: self._choose_country())
+        # ---------------- the menu at the top right ----------------
+        self.menu = ttk.Frame(self.chart, style="Panel.TFrame")
+        self.tab_buttons = {}
+        for key, text in (("servers", "Server list"), ("log", "Log"), ("settings", "Settings")):
+            button = ttk.Button(self.menu, text=text, style="Nav.TButton", cursor="hand2",
+                                command=lambda k=key: self.show_tab("map" if self.tab == k else k))
+            button.pack(side="left", padx=(px(2) if self.tab_buttons else 0, 0))
+            self.tab_buttons[key] = button
+
+        # ---------------- the card at the top left: the status ----------------
+        self.card = ttk.Frame(self.chart, style="Panel.TFrame",
+                              padding=(px(19), px(15), px(19), px(17)))
+        self.card.columnconfigure(1, weight=1)
+        self.card.bind("<Configure>", lambda e: self._arrange())
+        self.status_dot = ttk.Label(self.card, style="PanelText.TLabel",
+                                    padding=(0, px(2), px(11), 0))
+        self.status_dot.grid(row=0, column=0)
+        self.status_var = tk.StringVar()
+        self.status_label = ttk.Label(self.card, textvariable=self.status_var, justify="left",
+                                      style="PanelStatus.TLabel", wraplength=px(222))
+        self.status_label.grid(row=0, column=1, sticky="w")
+        self.detail_var = tk.StringVar()
+        ttk.Label(self.card, textvariable=self.detail_var, style="PanelText.TLabel",
+                  wraplength=px(CARD_WIDTH - 48), justify="left"
+                  ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
+        ttk.Frame(self.card, style="PanelLine.TFrame", height=max(1, px(1))
+                  ).grid(row=2, column=0, columnspan=2, sticky="ew", pady=px(16))
+        facts = ttk.Frame(self.card, style="Panel.TFrame")
+        facts.grid(row=3, column=0, columnspan=2, sticky="ew")
+        facts.columnconfigure(1, weight=1)
+        self.ip_var = tk.StringVar(value="Checking…")
+        self.clock_var = tk.StringVar(value="—")
+        self.fact_labels = {}
+        for row, (text, var) in enumerate((("Connected for", self.clock_var),
+                                           ("Your IP address", self.ip_var))):
+            key = ttk.Label(facts, text=text, style="PanelText.TLabel")
+            key.grid(row=row, column=0, sticky="w", pady=(0, px(5)))
+            value = ttk.Label(facts, textvariable=var, style="PanelValue.TLabel")
+            value.grid(row=row, column=1, sticky="e", pady=(0, px(5)))
+            self.fact_labels[text] = (key, value)
+        self.ip_label = value
 
         self.dns_var = tk.BooleanVar(value=bool(self.settings["prevent_dns_leaks"]))
         self.failover_var = tk.BooleanVar(value=bool(self.settings["auto_failover"]))
@@ -3143,14 +3212,12 @@ class App:
         self.reconnect_var = tk.BooleanVar(value=bool(self.settings["auto_reconnect"]))
         self.tray_var = tk.BooleanVar(value=bool(self.settings["tray"]))
 
-        # ---------------- on the right, over the map: banners ----------------
-        self.notices = ttk.Frame(self.chart, style="Notices.TFrame")
-        self.notices_item = self.chart.create_window(0, 0, window=self.notices, anchor="nw",
-                                                     state="hidden")
+        # ---------------- under the menu: banners (one at a time) ----------------
+        self.notices = ttk.Frame(self.chart)
         self.notices.bind("<Configure>", lambda e: self._arrange())
 
         # "Install OpenVPN" banner (shown only when it's missing)
-        self.banner = ttk.Frame(self.notices, style="Banner.TFrame", padding=(px(14), px(12)))
+        self.banner = ttk.Frame(self.notices, style="Banner.TFrame", padding=(px(13), px(9)))
         ttk.Label(self.banner, text="One more step: install OpenVPN",
                   style="BannerTitle.TLabel").pack(anchor="w")
         banner_text = ttk.Label(
@@ -3159,7 +3226,7 @@ class App:
                  "connection. Install it with the default options, then press "
                  "“Check again”.")
         banner_text.pack(anchor="w", fill="x", pady=(px(2), px(10)))
-        banner_buttons = ttk.Frame(self.banner, style="BannerFill.TFrame")
+        banner_buttons = ttk.Frame(self.banner, style="Banner.TFrame")
         banner_buttons.pack(anchor="w")
         for text, command in (
                 ("Download OpenVPN", lambda: webbrowser.open(OPENVPN_DOWNLOAD_URL)),
@@ -3169,7 +3236,7 @@ class App:
                        command=command).pack(side="left", padx=(0, px(8)))
 
         # "A new version is available" banner (shown only then)
-        self.update_banner = ttk.Frame(self.notices, style="Info.TFrame", padding=(px(14), px(12)))
+        self.update_banner = ttk.Frame(self.notices, style="Info.TFrame", padding=(px(13), px(9)))
         self.update_title = tk.StringVar()
         self.update_text = tk.StringVar()
         ttk.Label(self.update_banner, textvariable=self.update_title,
@@ -3177,7 +3244,7 @@ class App:
         update_label = ttk.Label(self.update_banner, textvariable=self.update_text,
                                  style="Info.TLabel", justify="left")
         update_label.pack(anchor="w", fill="x", pady=(px(2), px(10)))
-        update_buttons = ttk.Frame(self.update_banner, style="InfoFill.TFrame")
+        update_buttons = ttk.Frame(self.update_banner, style="Info.TFrame")
         update_buttons.pack(anchor="w")
         self.update_now_btn = ttk.Button(update_buttons, text="Update now",
                                          style="InfoPrimary.TButton", command=self.install_update)
@@ -3191,9 +3258,7 @@ class App:
         self.update_later_btn.pack(side="left")
 
         # ---------------- under them: the sheet with the server list, log or settings ----
-        sheet = ttk.Frame(self.chart, style="Card.TFrame", padding=(px(18), px(14)))
-        self.sheet_item = self.chart.create_window(0, 0, window=sheet, anchor="nw",
-                                                   state="hidden")
+        sheet = self.sheet = ttk.Frame(self.chart, padding=(px(15), px(9)))
         head = ttk.Frame(sheet)
         head.pack(fill="x")
         self.sheet_title = ttk.Label(head, style="Sheet.TLabel")
@@ -3384,32 +3449,38 @@ class App:
         self.wrapped = [(footer, px(110)), (banner_text, 0), (update_label, 0)]
 
     def _arrange(self) -> None:
-        """Put the panel, the banners and the sheet in their places on the map."""
-        px, chart = self.skin.px, self.chart
+        """Put the status, the menu, the dock, a banner and the sheet in their places on
+        the map."""
+        px, chart, c = self.skin.px, self.chart, self.skin.c
         width, height = chart.winfo_width(), chart.winfo_height()
         if width < px(400) or height < px(200):
             return                                     # the window isn't there yet
-        gap, left = px(18), px(18 + 252 + 18)
-        chart.itemconfigure(self.panel_item, height=height - 2 * gap)
-        # In a low window the panel's parts move closer together.
-        for label in self.panel_headings:
-            label.pack_configure(pady=(px(24 if height >= px(550) else 12), px(4)))
+        gap, between, navy = px(20), px(12), c["panel"]
+        chart.put("card", self.card, (gap, gap, px(CARD_WIDTH), 0), navy)
+        menu = self.menu.winfo_reqwidth() + 2 * px(5)
+        top = between + chart.put("menu", self.menu, (width - gap - menu, gap, menu, 0), navy)
+        dock = height - gap - px(88)
+        chart.put("dock", self.dock, (gap, dock, width - 2 * gap, px(88)), navy)
+        left = gap + px(CARD_WIDTH) + px(14)
         inside = width - left - gap
         for label, less in self.wrapped:
             label.configure(wraplength=max(inside - px(36) - less, px(200)))
-        top = gap
-        shown = bool(self.banner.winfo_manager() or self.update_banner.winfo_manager())
-        if shown:
-            both = self.banner.winfo_manager() and self.update_banner.winfo_manager()
-            if self.banner.winfo_manager():
-                self.banner.pack_configure(pady=(0, px(10) if both else 0))
-            chart.coords(self.notices_item, left, top)
-            top += self.notices.winfo_reqheight() + px(10)
-        chart.itemconfigure(self.notices_item, width=inside,
-                            state="normal" if shown else "hidden")
-        chart.coords(self.sheet_item, left, top)
-        chart.itemconfigure(self.sheet_item, width=inside, height=max(height - top - gap, px(80)),
-                            state="hidden" if self.tab == "map" else "normal")
+
+        notice = (self.update_banner if self.update_shown
+                  else self.banner if not self.openvpn else None)
+        for banner in (self.update_banner, self.banner):
+            if banner is notice and not banner.winfo_manager():
+                banner.pack(fill="x")
+            elif banner is not notice:
+                banner.pack_forget()
+        look = "info" if notice is self.update_banner else "banner"
+        end = chart.put("notice", self.notices, notice and (left, top, inside, 0),
+                        c[look + "_bg"], c[look + "_border"])
+        if notice:
+            top = end + between
+        chart.put("sheet", self.sheet, None if self.tab == "map" else (
+            left, top, inside, max(dock - between - top, px(80))), c["surface"], c["border"])
+        chart.settle()
 
     def set_theme(self, name: str) -> None:
         sk = self.skin
@@ -3432,7 +3503,8 @@ class App:
         self.tree.tag_configure("hover", background=c["surface2"])
         self.tree.tag_configure("odd", background=c["stripe"])
         sk.style_dropdown(self.country_box)
-        paint_title_bar(self.root, c, name == "dark")
+        paint_title_bar(self.root, c)
+        self._dress_state()
         self.show_tab(self.tab)
 
     def toggle_theme(self, dark: bool | None = None) -> None:
@@ -3442,12 +3514,16 @@ class App:
         save_settings(self.settings)
         self.set_theme("dark" if dark else "light")
 
-    def _show_mode(self, pointed_at=None) -> None:
+    def _show_mode(self) -> None:
         for key, button in self.mode_buttons.items():
-            on = key == self.mode
-            ring = "option_on" if on else "option_a" if button is pointed_at else "option"
-            button.configure(style="OptionOn.TButton" if on else "Option.TButton",
-                             image=self.skin.images[self.skin.name, ring])
+            button.configure(style="OptionOn.TButton" if key == self.mode else "Option.TButton")
+
+    def _dress_state(self) -> None:
+        """The pictures that go with the state: the dot next to it and the button's icon."""
+        images, name = self.skin.images, self.skin.name
+        self.status_dot.configure(image=images[name, "dot_" + self._tray_look()[0]])
+        go = str(self.action_btn.cget("style")) == "Go.TButton"
+        self.action_btn.configure(image=images[name, "power"] if go else "")
 
     def set_mode(self, mode: str) -> None:
         """Switch between "all" (everything through the VPN) and "discord"."""
@@ -3465,7 +3541,6 @@ class App:
     def show_tab(self, key: str) -> None:
         """Show the map, or over it the sheet with "servers", "log" or "settings"."""
         self.tab = key
-        self.chart.cover(key != "map")
         for name, button in self.tab_buttons.items():
             button.configure(style="NavOn.TButton" if name == key else "Nav.TButton")
         if key in self.views:
@@ -3568,13 +3643,12 @@ class App:
         self.update_later_btn.configure(text="Not now" if offer else "OK")
         for button in (self.update_now_btn, self.update_later_btn):
             button.state(["disabled"] if busy else ["!disabled"])
-        if not self.update_banner.winfo_manager():
-            self.update_banner.pack(side="bottom", fill="x")
-            self._arrange()
+        self.update_shown = True
+        self._arrange()
 
     def _hide_update(self) -> None:
         self._stop_countdown()
-        self.update_banner.pack_forget()
+        self.update_shown = False
         self._arrange()
 
     def install_update(self) -> None:
@@ -3630,19 +3704,15 @@ class App:
             return
         self.quit()
 
-    def _update_openvpn_banner(self) -> None:
-        if self.openvpn:
-            self.banner.pack_forget()
-        else:
-            self.banner.pack(side="top", fill="x")
-        self._arrange()
-
     # ---- state -------------------------------------------------------------
 
     def _set_state(self, state: str, title: str, detail: str | None = None) -> None:
         self.state = state
         self.setting_up = False
         self.status_var.set(title)
+        self.status_label.configure(font=next(
+            (font for font in self.skin.f_status if font.measure(title) <= self.skin.px(222)),
+            self.skin.f_status[-1]))
         if detail is not None:
             self.detail_var.set(detail)
         self.root.title(APP_NAME if state == "idle" else f"{APP_NAME} – {title}")
@@ -3660,20 +3730,18 @@ class App:
             self.action_btn.configure(text="Cancel", style="Quiet.TButton", state="normal")
         self.connect_sel_btn.configure(state="disabled" if state == "stopping" else "normal")
 
-        active = state in ("connecting", "connected", "reconnecting") and self.conn
-        self.server_var.set(f"{self.conn.server.host} · {self.conn.server.proto}"
-                            if active else "—")
         if state == "connected":
             self.connected_at = self.connected_at or time.monotonic()
         elif state != "reconnecting":
             self.connected_at = 0.0
+        self._dress_state()
         self._update_clock()
         self._refresh_row_tags()
         self._update_tray(kind, title)
         self._show_place()
 
     def _show_place(self, places: dict | None = None) -> None:
-        """The server's country, in the panel and on the map: the one you're on, or else
+        """The server's country, in the dock and on the map: the one you're on, or else
         the one Connect tries first."""
         server = self.best
         if self.conn is not None:
@@ -3683,25 +3751,30 @@ class App:
         elif self.state == "connecting" and self.candidates:
             server = self.candidates[0]
         kind = "idle" if self.state == "stopping" else self._tray_look()[0]
-        sk = self.skin
-        if server is None:
-            self.place_flag.configure(image="")
-            self.place_name.configure(text="No servers yet", padding=0)
-            self.place_ping.configure(text="")
-            self.chart.show(kind, None, places)
-            return
-        flag = sk.flag(server.country_code)
-        ping = "" if server.my_ping is None else fmt_ping(server.my_ping)
-        gap = sk.px(9) if flag else 0
-        room = sk.px(252 - 2 * 20 - 8) - (sk.px(26) + gap if flag else 0)
-        self.place_flag.configure(image=flag)
-        self.place_name.configure(padding=(gap, 0, 0, 0), text=sk.fit(
-            server.country, sk.f_option, room - sk.f_option_on.measure(ping)))
-        self.place_ping.configure(text=ping)
-        self.chart.show(kind, (server.country_code, server.country, server.my_ping), places)
+        sk, flag, name, target = self.skin, "", "No servers yet", None
+        facts = []
+        if server is not None:
+            flag, name = sk.flag(server.country_code), server.country
+            target = (server.country_code, name, server.my_ping)
+            if server.my_ping is not None:
+                facts.append(fmt_ping(server.my_ping))
+            if self.conn is not None:
+                facts.append(server.host)
+            elif self._selected_country() == ANY_COUNTRY:
+                facts.insert(0, ANY_COUNTRY)
+        self.place_flag.configure(image=flag, padding=(0, 0, sk.px(7) if flag else 0, 0))
+        name = sk.fit(name, sk.f_place, sk.px(230))
+        self.place_var.set(name)
+        # As wide as the name and the arrow need. Its list is wider, and opens upwards.
+        width = sk.f_place.measure(name) + sk.px(48)
+        self.place_box.configure(width=width)
+        sk.style.configure("TCombobox", postoffset=(
+            0, -sk.px(8), max(0, sk.px(300) - width), 10000))
+        self.place_detail.set(", ".join(facts))
+        self.chart.show(kind, target, places)
 
     def primary_action(self) -> None:
-        """The big button in the panel: connect, or stop."""
+        """The big button: connect, or stop."""
         if self.state in ("idle", "error") and not self.servers:
             self._reload_servers()
         elif self.state in ("idle", "error"):
@@ -3710,6 +3783,11 @@ class App:
             self.disconnect()
 
     def _update_clock(self) -> None:
+        for label in self.fact_labels["Connected for"]:
+            if self.connected_at:
+                label.grid()
+            else:
+                label.grid_remove()
         if not self.connected_at:
             self.clock_var.set("—")
             return
@@ -3725,7 +3803,7 @@ class App:
             self.detail_var.set(f"Trying again in {left} s\u2026  (Cancel stops it.)")
         self.root.after(1000, self._tick)
 
-    def _show_ip(self, text: str, style: str = "BarValue.TLabel") -> None:
+    def _show_ip(self, text: str, style: str = "PanelValue.TLabel") -> None:
         self.ip_var.set(text)
         self.ip_label.configure(style=style)
 
@@ -4025,7 +4103,7 @@ class App:
                 self._show_ip(ip)     # stays the same on purpose: only Discord uses the VPN
             elif self.state == "connected":
                 if self.original_ip and ip == self.original_ip:
-                    self._show_ip(ip, "BarWarn.TLabel")
+                    self._show_ip(ip, "PanelWarn.TLabel")
                     self.detail_var.set("Warning: your IP address didn't change, so your "
                                         "traffic may not be going through the VPN.")
                 else:
@@ -4099,8 +4177,24 @@ class App:
         if connect and not (self.conn is not None and self.conn.server.country == country):
             self.quick_connect()
 
+    def _open_countries(self) -> None:
+        """Open the list of countries (a click next to the country's name)."""
+        self.root.tk.call("ttk::combobox::Post", self.country_box)
+
+    def _mark_country(self) -> None:
+        """The list of countries just opened: show which one is chosen now."""
+        popdown = self.root.tk.call("ttk::combobox::PopdownWindow", self.country_box)
+        labels = list(self.country_labels)
+        if self.country_var.get() in labels:
+            row = labels.index(self.country_var.get())
+            for command in (("selection", "clear", 0, "end"), ("selection", "set", row),
+                            ("activate", row), ("see", row)):
+                self.root.tk.call(f"{popdown}.f.l", *command)
+
     def _choose_country(self) -> None:
-        """A country was chosen in the panel. While connected, go there right away."""
+        """A country was chosen from the list. While connected, go there right away."""
+        self.country_var.set(self.place_var.get())
+        self.root.focus_set()
         self._on_country_change()
         country = self._selected_country()
         if (self.conn is not None and self.state in ("connecting", "connected", "reconnecting")
@@ -4179,7 +4273,7 @@ class App:
 
     def recheck_openvpn(self) -> bool:
         self.openvpn = find_openvpn(self.settings.get("openvpn_path", ""))
-        self._update_openvpn_banner()
+        self._arrange()
         if not self.openvpn:
             messagebox.showinfo(APP_NAME, "OpenVPN still wasn't found. If you've just "
                                 "installed it somewhere unusual, use “Locate "
@@ -4310,7 +4404,7 @@ class App:
                             "Try reinstalling OpenVPN.")
             self._log(f"Couldn't start OpenVPN: {exc}")
             self.openvpn = find_openvpn(self.settings.get("openvpn_path", ""))
-            self._update_openvpn_banner()
+            self._arrange()
             return
         self.attempt_started = time.monotonic()
         known = " \u00b7 worked last time" if self._is_good(server) else ""
@@ -4553,7 +4647,7 @@ class App:
         y = root.winfo_rooty() + (root.winfo_height() - dialog.winfo_reqheight()) // 3
         dialog.geometry(f"+{max(x, 0)}+{max(y, 0)}")
         dialog.deiconify()
-        paint_title_bar(dialog, c, sk.name == "dark")
+        paint_title_bar(dialog, c)
         try:
             dialog.grab_set()         # the main window waits for an answer
         except tk.TclError:
@@ -4707,7 +4801,7 @@ COUNTRY_SPOTS = """
 AD597,261 AE760,330 AF796,295 AG402,353 AI398,349 AL654,266 AM731,270 AO647,444 AQ849,949 AR392,520
 AS65,451 AT636,239 AU1008,463 AW376,367 AX654,172 AZ740,270 BA647,254 BB408,365 BD871,330 BE607,224
 BF587,368 BG670,260 BH749,323 BI685,416 BJ600,376 BL398,350 BM392,301 BN946,392 BO393,458 BR428,439
-BS351,327 BT872,318 BW666,476 BY679,210 BZ318,352 CA287,182 CD665,415 CF656,386 CG639,409 CH618,242
+BS351,327 BT872,318 BW666,476 BY679,210 BZ318,352 CA376,187 CD665,415 CF656,386 CG639,409 CH618,242
 CI575,382 CK99,473 CL373,519 CM632,389 CN912,284 CO367,394 CR332,375 CU349,338 CV519,359 CW379,368
 CY694,291 CZ640,228 DE624,222 DJ724,370 DK621,195 DM403,358 DO375,347 DZ601,316 EC350,411 EE672,181
 EG685,321 EH554,329 ER712,358 ES581,270 ET715,379 FI673,145 FJ1142,462 FK411,594 FM1081,385
