@@ -58,8 +58,9 @@ On iPhone everything goes through the VPN (Discord-only needs Android or Windows
 
 ## Features
 
-- Quick Connect to the closest server (the lowest ping from your computer or phone),
-  or pick a country or a server from the list
+- Connects to the closest server (the lowest ping from your computer or phone), or pick
+  a country or a server yourself
+- On Windows: a world map with the ping to every country. Click a dot to choose it
 - **Everything** or **Discord only** (routes just Discord through the VPN)
 - Remembers the servers that worked (marked ★) and prefers them
 - Reconnects by itself if the connection drops
@@ -68,8 +69,7 @@ On iPhone everything goes through the VPN (Discord-only needs Android or Windows
   picked, e.g. Discord only (optional)
 - Updates itself: on Windows a new release installs by itself (after a 15-second
   warning; Settings > Update automatically), on Android it's a one-tap update
-- Light and dark theme, see-through window (Settings > Window transparency), sharp on
-  high-DPI screens
+- Light and dark look, sharp on high-DPI screens
 
 ## Privacy, honestly
 

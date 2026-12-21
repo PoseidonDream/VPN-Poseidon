@@ -179,8 +179,10 @@ check("window: switching Update automatically off stops the countdown, the updat
 app.check_updates_var.set(True); app._save_options(); tk.Tk.destroy(root)
 
 # the restarted copy: the new file couldn't be put in place
+# (the first check comes later here, so that the message is still there to look at)
 set_tried("9.9"); sys.argv[1:] = [mod.UPDATED_ARG]
-new_app(); pump(0.3)
+first_check, mod.UPDATE_FIRST_CHECK_MS = mod.UPDATE_FIRST_CHECK_MS, 3000
+new_app(); pump(0.3); mod.UPDATE_FIRST_CHECK_MS = first_check
 check("restarted copy, still the old version: says the update couldn't be installed", app.update_title.get() == "Free VPN 9.9 couldn't be installed"
       and mod.APP_VERSION in app.update_text.get(), app.update_title.get())
 check("restarted copy, still the old version: then offers it (no countdown)", pump(10, lambda: app.update_title.get() == "Free VPN 9.9 is available")

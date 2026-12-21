@@ -50,7 +50,7 @@ if IS_WINDOWS:
     from ctypes import wintypes
 
 APP_NAME = "Free VPN"
-APP_VERSION = "1.7"
+APP_VERSION = "1.8"
 SERVER_LIST_URL = "https://www.vpngate.net/api/iphone/"
 VPNGATE_URL = "https://www.vpngate.net/en/"
 OPENVPN_DOWNLOAD_URL = "https://openvpn.net/community-downloads/"
@@ -59,7 +59,8 @@ USER_AGENT = "FreeVPN/" + APP_VERSION
 MAX_DOWNLOAD = 20 * 1024 * 1024   # refuse absurdly large responses
 CONNECT_TIMEOUT = 30      # seconds to wait for one server before moving on
 MAX_SERVERS_TO_TRY = 5    # how many servers "try the next one" attempts
-ANY_COUNTRY = "Any country (best server)"
+ANY_COUNTRY = "Closest server"
+READY_TEXT = "Press Connect, or pick a country on the map first."
 RECONNECT_DELAYS = (3, 15, 30, 60, 120)   # seconds to wait before each reconnect round
 GOOD_SERVERS_KEPT = 5     # how many servers that worked are remembered
 PING_TIMEOUT = 1.5        # seconds; a server slower than this counts as not answering
@@ -86,7 +87,7 @@ DEFAULT_SETTINGS = {
     "prevent_dns_leaks": True,
     "auto_failover": True,
     "country": ANY_COUNTRY,
-    "theme": "system",        # "system", "light" or "dark"
+    "dark": False,            # the dark look
     "mode": "all",            # "all": everything uses the VPN; "discord": only Discord
     "split_dirty": False,     # Discord-only DNS rule may still be installed (see App)
     "autostart": False,       # start with Windows (a Task Scheduler task)
@@ -97,13 +98,7 @@ DEFAULT_SETTINGS = {
     "tray_hint_shown": False,
     "check_updates": True,    # look for a new version on GitHub, and install it by itself
     "update_tried": "",       # the version the last update installed (see App.install_update)
-    "transparency": "medium", # how see-through the window is (see TRANSPARENCY)
 }
-
-# "Window transparency" in Settings: how opaque the window is.
-TRANSPARENCY = {"solid": 1.0, "light": 0.95, "medium": 0.9, "strong": 0.82}
-TRANSPARENCY_NAMES = (("solid", "Solid"), ("light", "Light"), ("medium", "Medium"),
-                      ("strong", "Strong"))
 
 
 def load_settings() -> dict:
@@ -1289,8 +1284,8 @@ def show_running_copy() -> bool:
 # --------------------------------------------------------------------------
 # Drawing
 #
-# Tk can't draw smooth (antialiased) shapes on Windows, so the round button,
-# rounded panels and switches are computed here, pixel by pixel, and handed to
+# Tk can't draw smooth (antialiased) shapes on Windows, so the power symbol,
+# rounded boxes and switches are computed here, pixel by pixel, and handed to
 # Tk as PNG images. Shapes are described by a "signed distance" function:
 # negative inside the shape, positive outside, in pixels from its edge.
 # --------------------------------------------------------------------------
@@ -1315,14 +1310,16 @@ def _pack(pixel) -> bytes:
                   min(255, int(b / a * 255 + 0.5)), min(255, int(a * 255 + 0.5))))
 
 
-def png_encode(width: int, height: int, rgba: bytes) -> bytes:
+def png_encode(width: int, height: int, pixels: bytes, channels: int = 4) -> bytes:
+    """A PNG picture from RGBA pixels (or RGB, with channels=3)."""
     def chunk(tag: bytes, data: bytes) -> bytes:
         crc = zlib.crc32(tag + data) & 0xFFFFFFFF
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
-    stride = width * 4
-    raw = b"".join(b"\x00" + rgba[i:i + stride] for i in range(0, len(rgba), stride))
+    stride = width * channels
+    raw = b"".join(b"\x00" + pixels[i:i + stride] for i in range(0, len(pixels), stride))
     return (b"\x89PNG\r\n\x1a\n"
-            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8,
+                                         6 if channels == 4 else 2, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(raw, 6))
             + chunk(b"IEND", b""))
 
@@ -1364,17 +1361,12 @@ class Pixmap:
         self.w, self.h = int(width), int(height)
         self.rows = [[(0.0, 0.0, 0.0, 0.0)] * self.w for _ in range(self.h)]
 
-    def fill(self, sdf, color: str, alpha: float = 1.0, soft: float = 0.0) -> None:
-        """Paint a shape. With soft > 0 it fades out over that many pixels
-        beyond its edge instead of ending crisply (used for shadows)."""
+    def fill(self, sdf, color: str) -> None:
+        """Paint a shape."""
         r, g, b = hex_rgb(color)
         for y, row in enumerate(self.rows):
             for x in range(self.w):
-                d = sdf(x + 0.5, y + 0.5)
-                if soft:
-                    a = alpha * max(0.0, 1.0 - max(d, 0.0) / soft) ** 2
-                else:
-                    a = alpha * min(1.0, max(0.0, 0.5 - d))
+                a = min(1.0, max(0.0, 0.5 - sdf(x + 0.5, y + 0.5)))
                 if a <= 0.0:
                     continue
                 pr, pg, pb, pa = row[x]
@@ -1402,21 +1394,15 @@ class Pixmap:
         return photo_from_rgba(master, self.w, self.h, rgba)
 
 
-def panel_pixmap(width, height, radius, fill, border=None, border_width=1.0,
-                 margin=0, shadow=0.0) -> Pixmap:
+def panel_pixmap(width, height, radius, fill, border=None, border_width=1.0) -> Pixmap:
     """A rounded rectangle, meant to be stretched into buttons, cards and so on."""
     pm = Pixmap(width, height)
-    x0, y0, x1, y1 = margin, margin, pm.w - margin, pm.h - margin
-    if shadow and margin:
-        drop = margin * 0.3
-        pm.fill(sdf_round_rect(x0, y0 + drop, x1, y1 + drop, radius), "#0b1220",
-                shadow, soft=margin * 0.95)
     if border:
-        pm.fill(sdf_round_rect(x0, y0, x1, y1, radius), border)
+        pm.fill(sdf_round_rect(0, 0, pm.w, pm.h, radius), border)
         w = border_width
-        pm.fill(sdf_round_rect(x0 + w, y0 + w, x1 - w, y1 - w, max(radius - w, 0.0)), fill)
+        pm.fill(sdf_round_rect(w, w, pm.w - w, pm.h - w, max(radius - w, 0.0)), fill)
     else:
-        pm.fill(sdf_round_rect(x0, y0, x1, y1, radius), fill)
+        pm.fill(sdf_round_rect(0, 0, pm.w, pm.h, radius), fill)
     return pm
 
 
@@ -1429,7 +1415,7 @@ def switch_pixmap(width, height, track, knob, on: bool) -> Pixmap:
 
 
 def chevron_pixmap(width, height, color, stroke) -> Pixmap:
-    """The little "v" at the right of the country box."""
+    """The little "v" at the right of the location box."""
     pm = Pixmap(width, height)
     cx, cy = pm.w / 2 - pm.w * 0.08, pm.h / 2
     dx, dy = pm.h * 0.30, pm.h * 0.16
@@ -1512,6 +1498,282 @@ class PowerArt:
             rows[y][4 * x:4 * x + 4] = _pack((ir * la + r * k, ig * la + g * k,
                                               ib * la + b * k, la + a * k))
         return b"".join(rows)
+
+
+# --------------------------------------------------------------------------
+# The world map
+#
+# The coastlines are stored at the end of this file (WORLD_SHAPES) and drawn
+# here at exactly the window's size, so the map is sharp on every screen. The
+# drawing works row by row: only the pixels an edge runs through are computed,
+# everything between them is filled in one go, so a whole map takes a fraction
+# of a second.
+# --------------------------------------------------------------------------
+
+MAP_X, MAP_Y, MAP_W, MAP_H = 50, -13, 1060, 608      # the part of the map that is always shown
+
+
+class Raster:
+    """Antialiased shapes, drawn in one color at a time."""
+
+    def __init__(self, width: int, height: int):
+        self.w, self.h = int(width), int(height)
+        # For each row: how much the coverage changes at pixel x ({x: change}).
+        self.rows: list[dict] = [{} for _ in range(self.h)]
+
+    def _edge(self, x0, y0, x1, y1) -> None:
+        if y0 == y1:
+            return
+        direction = 1.0
+        if y0 > y1:
+            direction, x0, y0, x1, y1 = -1.0, x1, y1, x0, y0
+        if y1 <= 0 or y0 >= self.h:
+            return
+        slope = (x1 - x0) / (y1 - y0)
+        if y0 < 0:
+            x0, y0 = x0 - y0 * slope, 0.0
+        y1 = min(y1, self.h)
+        x, top, y = x0, y0, int(y0)
+        while top < y1:
+            bottom = min(y + 1, y1)
+            next_x = x + slope * (bottom - top)
+            amount = direction * (bottom - top)
+            row = self.rows[y]
+            left, right = (x, next_x) if x < next_x else (next_x, x)
+            left, right = max(left, 0.0), max(right, 0.0)
+            if left < self.w:
+                first = int(left)
+                if right <= first + 1:             # inside one pixel
+                    beyond = amount * ((left + right) / 2 - first)
+                    row[first] = row.get(first, 0.0) + amount - beyond
+                    row[first + 1] = row.get(first + 1, 0.0) + beyond
+                else:                              # across several
+                    per_pixel = 1.0 / (right - left)
+                    covered = 0.0                  # how much is right of the edge so far
+                    for i in range(first, math.ceil(right)):
+                        a, b = max(left, i), min(right, i + 1)
+                        share = (b - a) * per_pixel
+                        now = amount * share * (1.0 - ((a + b) / 2 - i))
+                        row[i] = row.get(i, 0.0) + now + covered
+                        covered = amount * share - now
+                    i = math.ceil(right)
+                    row[i] = row.get(i, 0.0) + covered
+            x, top, y = next_x, bottom, y + 1
+
+    def polygon(self, points) -> None:
+        ax, ay = points[-1]
+        for bx, by in points:
+            self._edge(ax, ay, bx, by)
+            ax, ay = bx, by
+
+    def line(self, points, width: float, closed: bool = False) -> None:
+        half = width / 2
+        ax, ay = points[-1] if closed else points[0]
+        for bx, by in (points if closed else points[1:]):
+            length = math.hypot(bx - ax, by - ay)
+            if length:
+                ux, uy = (bx - ax) / length * half, (by - ay) / length * half
+                ex, ey = ux / 2, uy / 2            # a little longer, to close the joints
+                self.polygon(((ax - ex - uy, ay - ey + ux), (bx + ex - uy, by + ey + ux),
+                              (bx + ex + uy, by + ey - ux), (ax - ex + uy, ay - ey - ux)))
+            ax, ay = bx, by
+
+    def ribbon(self, points, width: float) -> None:
+        """A smooth curve, given as points close together."""
+        sides = [], []
+        for i, (x, y) in enumerate(points):
+            ax, ay = points[max(i - 1, 0)]
+            bx, by = points[min(i + 1, len(points) - 1)]
+            half = width / 2 / (math.hypot(bx - ax, by - ay) or 1.0)
+            sides[0].append((x - (by - ay) * half, y + (bx - ax) * half))
+            sides[1].append((x + (by - ay) * half, y - (bx - ax) * half))
+        self.polygon(sides[0] + sides[1][::-1])
+
+    def runs(self):
+        """(row, from x, to x, coverage 0..1) for everything that was drawn."""
+        for y, changes in enumerate(self.rows):
+            total, last = 0.0, 0
+            for x in sorted(changes):
+                if x >= self.w:
+                    break
+                if x > last and abs(total) > 0.01:
+                    yield y, last, x, min(1.0, abs(total))
+                total += changes[x]
+                last = x
+            if abs(total) > 0.01 and last < self.w:
+                yield y, last, self.w, min(1.0, abs(total))
+
+    def paint(self, picture: list, color: str) -> None:
+        """Put the shapes on a picture: one bytearray of RGB per row."""
+        r, g, b = (int(255 * v + 0.5) for v in hex_rgb(color))
+        solid = bytes((r, g, b))
+        for y, x0, x1, a in self.runs():
+            row = picture[y]
+            if a > 0.99:
+                row[3 * x0:3 * x1] = solid * (x1 - x0)
+                continue
+            for i in range(3 * x0, 3 * x1, 3):
+                row[i] += int((r - row[i]) * a)
+                row[i + 1] += int((g - row[i + 1]) * a)
+                row[i + 2] += int((b - row[i + 2]) * a)
+
+    def photo(self, master, color: str) -> tk.PhotoImage:
+        """The shapes alone, on a transparent background."""
+        r, g, b = (int(255 * v + 0.5) for v in hex_rgb(color))
+        rows = [bytearray(4 * self.w) for _ in range(self.h)]
+        for y, x0, x1, a in self.runs():
+            rows[y][4 * x0:4 * x1] = bytes((r, g, b, int(255 * a + 0.5))) * (x1 - x0)
+        return photo_from_rgba(master, self.w, self.h, b"".join(rows))
+
+
+def stored_bytes(text: str) -> bytes:
+    """Unpack one of the blocks of data at the end of this file."""
+    return zlib.decompress(base64.b85decode("".join(text.split())))
+
+
+def read_shapes(data: bytes) -> list:
+    """The map's layers: wide shallows, shallows, land, borders. Each is a list of
+    outlines, stored as steps of 1/8 pixel from one point to the next."""
+    position = 0
+
+    def number() -> int:
+        nonlocal position
+        value = shift = 0
+        while True:
+            byte = data[position]
+            position += 1
+            value |= (byte & 127) << shift
+            shift += 7
+            if byte < 128:
+                return (value >> 1) ^ -(value & 1)
+    layers = []
+    while position < len(data):
+        outlines = []
+        x = y = 0
+        for _ in range(number()):
+            points = []
+            for _ in range(number()):
+                x += number()
+                y += number()
+                points.append((x / 8, y / 8))
+            outlines.append(points)
+        layers.append(outlines)
+    return layers
+
+
+def map_view(width: int, height: int) -> tuple[float, float, float]:
+    """(scale, x, y) that make the map fill a window of this size."""
+    scale = max(width / MAP_W, height / MAP_H)
+    return (scale, (width - MAP_W * scale) / 2 - MAP_X * scale,
+            (height - MAP_H * scale) / 2 - MAP_Y * scale)
+
+
+def map_grid() -> tuple[list, list]:
+    """Where the lines on the map go, every 30 degrees: x positions and y positions."""
+    def north(latitude):
+        return 177 * math.log(math.tan(math.pi / 4 + math.radians(latitude) / 2))
+    return ([648 + math.radians(d - 18) * 177 for d in range(-180, 181, 30)],
+            [273 + north(33) - north(d) for d in range(-60, 61, 30)])
+
+
+def draw_world(width: int, height: int, c: dict) -> bytes:
+    """The map as a PNG picture, in the theme's colors."""
+    scale, left, top = map_view(width, height)
+    background = bytes(int(255 * v + 0.5) for v in hex_rgb(c["sea"]))
+    picture = [bytearray(background * width) for _ in range(height)]
+
+    def draw(shapes, color, line=0.0, closed=True):
+        raster = Raster(width, height)
+        for points in shapes:
+            points = [(x * scale + left, y * scale + top) for x, y in points]
+            if line:
+                raster.line(points, line * scale, closed)
+            else:
+                raster.polygon(points)
+        raster.paint(picture, color)
+    wide, near, land, borders = read_shapes(stored_bytes(WORLD_SHAPES))
+    across, down = map_grid()
+    draw(wide, c["shallow"])
+    draw(near, c["shallow2"])
+    draw([[(x, -90), (x, 700)] for x in across]
+         + [[(-90, y), (1250, y)] for y in down], c["grid"], 0.6, closed=False)
+    draw(land, c["land"])
+    draw(land, c["coast"], 0.9)
+    draw(borders, c["land_border"], 0.6, closed=False)
+    return png_encode(width, height, b"".join(picture), channels=3)
+
+
+def country_spots() -> dict:
+    """Where each country's dot goes on the map: {"JP": (1018, 284), ...}"""
+    return {code: (int(x), int(y))
+            for code, x, y in re.findall(r"([A-Z]{2})(-?\d+),(-?\d+)", COUNTRY_SPOTS)}
+
+
+FLAG_W, FLAG_H, FLAG_COLORS = 40, 30, 8
+
+
+def read_flags() -> dict:
+    """{"JP": (its 8 colors, one color number per pixel), ...}"""
+    data = stored_bytes(FLAGS)
+    entry, pixels = 2 + 3 * FLAG_COLORS, FLAG_W * FLAG_H
+    count = len(data) // (entry + pixels)
+    flags = {}
+    for n in range(count):
+        head = data[n * entry:(n + 1) * entry]
+        start = count * entry + n * pixels
+        colors = [tuple(head[i:i + 3]) for i in range(2, entry, 3)]
+        flags[head[:2].decode("ascii")] = (colors, data[start:start + pixels])
+    return flags
+
+
+def flag_rgba(flag: tuple, width: int, height: int, radius: float) -> bytes:
+    """A flag at the wanted size, with slightly rounded corners."""
+    colors, pixels = flag
+    corners = sdf_round_rect(0, 0, width, height, radius)
+
+    def steps(size, full):
+        """For each new pixel: which old ones it covers, and how much of each."""
+        out = []
+        for i in range(size):
+            a, b = i * full / size, (i + 1) * full / size
+            if b - a < 1.0:                        # enlarging: blend neighbours
+                a, b = max(0.0, (a + b) / 2 - 0.5), min(float(full), (a + b) / 2 + 0.5)
+            out.append([(k, min(b, k + 1) - max(a, k)) for k in range(int(a), math.ceil(b))])
+        return out
+    across, down = steps(width, FLAG_W), steps(height, FLAG_H)
+    out = bytearray()
+    for y, rows in enumerate(down):
+        for x, columns in enumerate(across):
+            r = g = b = total = 0.0
+            for row, share in rows:
+                for column, part in columns:
+                    weight = share * part
+                    pr, pg, pb = colors[pixels[row * FLAG_W + column]]
+                    r, g, b = r + pr * weight, g + pg * weight, b + pb * weight
+                    total += weight
+            alpha = min(1.0, max(0.0, 0.5 - corners(x + 0.5, y + 0.5)))
+            out += bytes((int(r / total + 0.5), int(g / total + 0.5), int(b / total + 0.5),
+                          int(255 * alpha + 0.5)))
+    return bytes(out)
+
+
+def home_country() -> str:
+    """The country set in Windows (Settings > Time & language > Region), such as "JP", or
+    "". It is only used to put "You" on the map; nothing is looked up online."""
+    code = ""
+    if IS_WINDOWS:
+        try:
+            k32 = ctypes.windll.kernel32
+            text = ctypes.create_unicode_buffer(8)
+            place = k32.GetUserGeoID(16)                       # GEOCLASS_NATION
+            if k32.GetGeoInfoW(place, 4, text, len(text), 0):  # GEO_ISO2
+                code = text.value
+        except Exception:
+            pass
+    else:
+        found = re.match(r"[a-z]+_([A-Z]{2})", os.environ.get("LANG", ""))
+        code = found.group(1) if found else ""
+    return code.upper()
 
 
 # --------------------------------------------------------------------------
@@ -1773,71 +2035,77 @@ class TrayIcon:
 
 
 # --------------------------------------------------------------------------
-# Look and feel: colors, fonts and widget styles for the light and dark themes
+# Look and feel: colors, fonts and widget styles for the normal and dark looks
 # --------------------------------------------------------------------------
 
 THEMES = {
     "light": {
-        "bg": "#eef1f6", "surface": "#ffffff", "surface2": "#f3f5f9", "surface3": "#e7ebf1",
-        "border": "#dfe4ec", "border_strong": "#c3cbd8",
-        "text": "#17202c", "muted": "#5c6878", "disabled": "#a3acb9",
-        "accent": "#2463eb", "accent_hover": "#3b76f2", "accent_press": "#1c50c7",
-        "on_accent": "#ffffff",
-        "green": "#1aa550", "green_hover": "#1fb65a", "green_text": "#15803d",
-        "amber": "#e09112", "amber_text": "#b45309",
-        "red": "#dc3545", "red_text": "#c62838", "red_tint": "#fdecee",
-        "sel_bg": "#dbe7fe", "sel_fg": "#10203c", "stripe": "#f8fafc", "seg_on": "#ffffff",
-        "banner_bg": "#fff5d6", "banner_fg": "#5a4300", "banner_border": "#f1dc9d",
-        "info_bg": "#e8f0fe", "info_fg": "#173a78", "info_border": "#c3d6fb",
-        "shadow": 0.16,
+        # The map
+        "sea": "#f6f9f8", "shallow": "#d8eaf0", "shallow2": "#bfdde7", "grid": "#8fa9b3",
+        "land": "#f3e2ae", "coast": "#a88f4d", "land_border": "#cdb673",
+        "pin": "#14294a", "pin_halo": "#f8f3df", "route": "#c44803", "route_fg": "#ffffff",
+        # The dark blue cards on it: status, menu, and the dock with the controls
+        "panel": "#14294a", "panel_text": "#ffffff", "panel_muted": "#b9cbe2",
+        "panel_line": "#2f4a74", "panel_hover": "#24406c", "panel_on": "#35558a",
+        "panel_warn": "#ffb46b", "seg": "#0b1b34", "seg_on": "#ffffff", "seg_on_text": "#14294a",
+        "go": "#ffb936", "go_hover": "#ffc65c", "go_press": "#eba21a", "on_go": "#2b1500",
+        # The sheet with the server list, the log or the settings, and dialogs
+        "surface": "#fff8e8", "surface2": "#fbecca", "surface3": "#f5dfae",
+        "border": "#ecd7a6", "border_strong": "#c9ae74",
+        "text": "#14294a", "muted": "#55617a", "disabled": "#a3a08f",
+        "accent": "#b84304", "current": "#b84304",
+        "red": "#c5321f", "red_text": "#b02815", "red_tint": "#fbd8c8",
+        "sel_bg": "#e3edfb", "sel_fg": "#14294a", "stripe": "#fdf2da",
+        "banner_bg": "#ffe1d2", "banner_fg": "#5c1a08", "banner_border": "#e9a287",
+        "info_bg": "#dceafb", "info_fg": "#14294a", "info_border": "#9dbbe0",
     },
     "dark": {
-        "bg": "#0e1217", "surface": "#171c24", "surface2": "#1f2630", "surface3": "#28313d",
-        "border": "#2b3441", "border_strong": "#3d4857",
-        "text": "#e8ecf2", "muted": "#93a0b1", "disabled": "#5b6675",
-        "accent": "#4f8ff7", "accent_hover": "#6ba2fa", "accent_press": "#3d7be0",
-        "on_accent": "#ffffff",
-        "green": "#28b467", "green_hover": "#31c574", "green_text": "#3fd07f",
-        "amber": "#f0a732", "amber_text": "#f0a732",
-        "red": "#ef5a67", "red_text": "#ff7a85", "red_tint": "#3a1f25",
-        "sel_bg": "#243a5e", "sel_fg": "#ffffff", "stripe": "#1a2029", "seg_on": "#36414f",
-        "banner_bg": "#33290f", "banner_fg": "#f3d48a", "banner_border": "#57461a",
-        "info_bg": "#172741", "info_fg": "#b8cdf5", "info_border": "#2a426b",
-        "shadow": 0.0,
+        "sea": "#0d212d", "shallow": "#12303f", "shallow2": "#184152", "grid": "#34525f",
+        "land": "#62563a", "coast": "#97824d", "land_border": "#7a6b45",
+        "pin": "#f7e8c2", "pin_halo": "#22251f", "route": "#ffb936", "route_fg": "#2b1500",
+        "panel": "#1d3a63", "panel_text": "#ffffff", "panel_muted": "#b4c8e2",
+        "panel_line": "#3a5a8a", "panel_hover": "#2b4d7f", "panel_on": "#3b629c",
+        "panel_warn": "#ffb46b", "seg": "#112644", "seg_on": "#ffffff", "seg_on_text": "#14294a",
+        "go": "#ffb936", "go_hover": "#ffc65c", "go_press": "#eba21a", "on_go": "#2b1500",
+        "surface": "#14263f", "surface2": "#1c3252", "surface3": "#274368",
+        "border": "#2b4467", "border_strong": "#4b6890",
+        "text": "#eaf1fa", "muted": "#a4b6cf", "disabled": "#64799a",
+        "accent": "#ffb936", "current": "#ffb936",
+        "red": "#f0705c", "red_text": "#ff9180", "red_tint": "#46272a",
+        "sel_bg": "#2d5084", "sel_fg": "#ffffff", "stripe": "#182c48",
+        "banner_bg": "#43281f", "banner_fg": "#ffd2bf", "banner_border": "#7c4a38",
+        "info_bg": "#1d4470", "info_fg": "#e6f0fc", "info_border": "#4775ab",
     },
 }
 
 
-def system_prefers_dark() -> bool:
-    """True if Windows is set to dark mode for apps."""
-    if not IS_WINDOWS:
-        return False
-    try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
-            return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
-    except (OSError, ImportError):
-        return False
-
-
-def set_dark_title_bar(root: tk.Tk, dark: bool) -> None:
-    """Windows 10/11: make the window's title bar match the theme."""
+def paint_title_bar(window, c: dict) -> None:
+    """Give the window's title bar the dark blue of the cards (Windows 11), or at least
+    make it dark (Windows 10)."""
     if not IS_WINDOWS:
         return
+
+    def colorref(color):
+        r, g, b = (int(255 * v + 0.5) for v in hex_rgb(color))
+        return r | g << 8 | b << 16
     try:
-        root.update_idletasks()
+        window.update_idletasks()
         user32, dwmapi = ctypes.windll.user32, ctypes.windll.dwmapi
         user32.GetParent.restype = wintypes.HWND
         user32.GetParent.argtypes = [wintypes.HWND]
         dwmapi.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD,
                                                  ctypes.c_void_p, wintypes.DWORD]
-        hwnd = user32.GetParent(root.winfo_id())
-        value = ctypes.c_int(1 if dark else 0)
-        for attribute in (20, 19):   # DWMWA_USE_IMMERSIVE_DARK_MODE (new, old)
-            if dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(value),
-                                            ctypes.sizeof(value)) == 0:
-                break
+        hwnd = user32.GetParent(window.winfo_id())
+
+        def set_attribute(attribute, number) -> bool:
+            value = ctypes.c_int(number)
+            return dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(value),
+                                                ctypes.sizeof(value)) == 0
+        # DWMWA_USE_IMMERSIVE_DARK_MODE (its new number, or else the old one)
+        if not set_attribute(20, 1):
+            set_attribute(19, 1)
+        set_attribute(35, colorref(c["panel"]))        # DWMWA_CAPTION_COLOR
+        set_attribute(36, colorref(c["panel_text"]))   # DWMWA_TEXT_COLOR
     except Exception:
         pass
 
@@ -1853,9 +2121,9 @@ class Skin:
         self.style.theme_use("clam")
         self.images: dict = {}        # keeps the generated images alive
         self._made: set[str] = set()  # themes whose images already exist
+        self._flags: dict | None = None
         self.name = ""
         self.c = THEMES["light"]
-        self.card_margin = self.px(6)  # transparent rim around cards (holds the shadow)
         self._make_fonts()
         # Don't leave a focus ring stuck on a button after it's clicked with the
         # mouse; keyboard users still get one when they Tab to it.
@@ -1892,6 +2160,8 @@ class Skin:
                 pass
 
         def make(size, strong=False):
+            """size: in points, or in design pixels if it's negative."""
+            size = -self.px(-size) if size < 0 else size
             if strong and semibold:
                 return tkfont.Font(root=root, family=semibold, size=size)
             return tkfont.Font(root=root, family=base, size=size,
@@ -1901,9 +2171,17 @@ class Skin:
         self.f_small = make(9)
         self.f_strong = make(10, True)
         self.f_small_strong = make(9, True)
-        self.f_key = make(8, True)
         self.f_brand = make(12, True)
-        self.f_title = make(16, True)
+        # "Connected", and smaller ones for longer texts
+        self.f_status = [make(-size, True) for size in (30, 26, 22)]
+        self.f_sheet = make(-20, True)       # "Server list"
+        self.f_text = make(-14)
+        self.f_text_strong = make(-14, True)
+        self.f_place = make(-19, True)       # the country in the dock
+        self.f_go = make(-17, True)
+        self.f_option = make(-15)
+        self.f_option_on = make(-15, True)
+        self.f_pin = make(-13, True)         # the pings on the map
         self.f_mono = tkfont.Font(root=root, family=mono, size=9)
 
     # ---- generated image elements -------------------------------------------
@@ -1928,82 +2206,106 @@ class Skin:
             self.images[T, key] = image
             return image
 
-        def panel(key, radius, fill, border=None, margin=0, shadow=0.0, middle=48):
-            """A rounded panel picture: drawn small, then given a wide flat
-            middle (see Pixmap.stretched) so Tk can stretch it cheaply."""
-            size = 2 * (radius + margin) + 2
-            small = panel_pixmap(size, size, radius, fill, border, line, margin, shadow)
+        # Buttons and other rounded parts, by how round they are
+        def nine(radius):
+            side = 2 * px(radius) + 2
+            return dict(border=px(radius) + 1, padding=0, sticky="nsew", width=side, height=side)
+
+        def box(key, fill, border=None, radius=8, middle=48):
+            """A rounded box: drawn small, then given a wide flat middle (see
+            Pixmap.stretched) so Tk can stretch it cheaply."""
+            size = 2 * px(radius) + 2
+            small = panel_pixmap(size, size, px(radius), fill, border, line)
             return keep(key, small.stretched(px(middle), px(middle)))
 
-        # The two big rounded cards (with a soft shadow in the light theme)
-        r, m = px(12), self.card_margin
-        card = panel("card", r, c["surface"], c["border"], margin=m, shadow=c["shadow"],
-                     middle=240)
-        least = 2 * (r + m) + 2   # smallest size Tk may squeeze the picture to
-        self._element(f"{T}.Card.bg", card, border=r + m + 1, padding=0, sticky="nsew",
-                      width=least, height=least)
+        def clear(key, radius=8):
+            side = 2 * px(radius) + 2 + px(48)
+            return keep(key, Pixmap(side, side))
 
-        # Recessed panels and the yellow "install OpenVPN" banner
-        r = px(10)
-        nine = dict(border=r + 1, padding=0, sticky="nsew", width=2 * r + 2, height=2 * r + 2)
-        self._element(f"{T}.Inset.bg", panel("inset", r, c["surface2"], middle=160), **nine)
-        self._element(f"{T}.Banner.bg",
-                      panel("banner", r, c["banner_bg"], c["banner_border"], middle=160),
-                      **nine)
-        self._element(f"{T}.Info.bg",
-                      panel("info", r, c["info_bg"], c["info_border"], middle=160), **nine)
-
-        # Buttons and the country box
-        r = px(8)
-        size = 2 * r + 2 + px(48)
-        nine = dict(border=r + 1, padding=0, sticky="nsew", width=2 * r + 2, height=2 * r + 2)
-
-        def box(key, fill, border=None):
-            return panel(key, r, fill, border)
-
+        self._element(f"{T}.Inset.bg", box("inset", c["surface2"], middle=160), **nine(8))
         self._element(f"{T}.Btn.bg", box("btn", c["surface2"], c["border"]),
                       ("disabled", box("btn_d", c["surface"], c["border"])),
                       ("pressed", box("btn_p", c["surface3"], c["border_strong"])),
                       ("active", box("btn_a", c["surface3"], c["border_strong"])),
-                      ("focus", box("btn_f", c["surface2"], c["accent"])), **nine)
-        self._element(f"{T}.Primary.bg", box("pri", c["accent"]),
+                      ("focus", box("btn_f", c["surface2"], c["accent"])), **nine(8))
+        for style in ("Banner", "Info"):          # the buttons on a banner
+            key = style.lower()
+            back, text, edge = c[key + "_bg"], c[key + "_fg"], c[key + "_border"]
+            self._element(f"{T}.{style}.bg", box(key, mix(back, text, 0.06), edge),
+                          ("disabled", box(key + "_d", back, edge)),
+                          ("pressed", box(key + "_p", mix(back, text, 0.2), edge)),
+                          ("active", box(key + "_a", mix(back, text, 0.13), edge)),
+                          ("focus", box(key + "_f", mix(back, text, 0.06), text)), **nine(8))
+        self._element(f"{T}.Primary.bg", box("pri", c["go"]),
                       ("disabled", box("pri_d", c["surface3"])),
-                      ("pressed", box("pri_p", c["accent_press"])),
-                      ("active", box("pri_a", c["accent_hover"])),
-                      ("focus", box("pri_f", c["accent"], mix(c["accent"], "#ffffff", 0.6))),
-                      **nine)
+                      ("pressed", box("pri_p", c["go_press"])),
+                      ("active", box("pri_a", c["go_hover"])),
+                      ("focus", box("pri_f", c["go"], c["text"])), **nine(8))
         self._element(f"{T}.Danger.bg",
                       box("dng", c["surface"], mix(c["red"], c["surface"], 0.5)),
                       ("pressed", box("dng_p", c["red_tint"], c["red"])),
                       ("active", box("dng_a", c["red_tint"], c["red"])),
-                      ("focus", box("dng_f", c["surface"], c["red"])), **nine)
-        self._element(f"{T}.Ghost.bg", keep("ghost", Pixmap(size, size)),
+                      ("focus", box("dng_f", c["surface"], c["red"])), **nine(8))
+        self._element(f"{T}.Ghost.bg", clear("ghost"),
                       ("pressed", box("ghost_p", c["surface3"])),
-                      ("active", box("ghost_a", c["surface2"])), **nine)
-        self._element(f"{T}.Tab.bg", box("tab", c["surface3"]), **nine)
-        # The two-way "Everything / Discord only" switch
-        self._element(f"{T}.SegOn.bg", box("seg_on", c["seg_on"], c["border_strong"]), **nine)
-        self._element(f"{T}.SegOff.bg", keep("seg_off", Pixmap(size, size)),
-                      ("pressed", box("seg_off_p", c["surface3"])),
-                      ("active", box("seg_off_a", c["surface3"])), **nine)
-        self._element(f"{T}.Field.bg", box("field", c["surface2"], c["border"]),
-                      ("focus", box("field_f", c["surface2"], c["accent"])),
-                      ("active", box("field_a", c["surface2"], c["border_strong"])), **nine)
+                      ("active", box("ghost_a", c["surface2"])), **nine(8))
+        # In the dock: the big button (quieter for "Cancel"), the switch between
+        # "Everything" and "Discord only", and the location box
+        self._element(f"{T}.Go.bg", box("go", c["go"], radius=10),
+                      ("disabled", box("go_d", c["panel_hover"], radius=10)),
+                      ("pressed", box("go_p", c["go_press"], radius=10)),
+                      ("active", box("go_a", c["go_hover"], radius=10)),
+                      ("focus", box("go_f", c["go"], c["panel_text"], radius=10)), **nine(10))
+        self._element(f"{T}.Quiet.bg", box("quiet", c["panel_hover"], c["panel_muted"], 10),
+                      ("disabled", box("quiet_d", c["panel_hover"], radius=10)),
+                      ("pressed", box("quiet_p", c["panel_on"], c["panel_text"], 10)),
+                      ("active", box("quiet_a", c["panel_on"], c["panel_muted"], 10)),
+                      ("focus", box("quiet_f", c["panel_hover"], c["panel_text"], 10)),
+                      **nine(10))
+        self._element(f"{T}.Seg.bg", box("seg", c["seg"], radius=11), **nine(11))
+        self._element(f"{T}.Option.bg", clear("option"),
+                      ("disabled", clear("option_d")),
+                      ("active", box("option_a", c["panel_hover"])),
+                      ("focus", box("option_f", c["seg"], c["panel_muted"])), **nine(8))
+        self._element(f"{T}.OptionOn.bg", box("option_on", c["seg_on"]),
+                      ("focus", box("option_on_f", c["seg_on"], c["go"])), **nine(8))
+        self._element(f"{T}.Field.bg", clear("field"),
+                      ("active", box("field_a", c["panel_hover"])),
+                      ("focus", box("field_f", c["panel"], c["panel_muted"])), **nine(8))
         self._element(f"{T}.Combo.arrow",
-                      keep("chevron", chevron_pixmap(px(30), px(14), c["muted"],
-                                                     max(1.5, 1.6 * self.scale))), sticky="")
+                      keep("chevron", chevron_pixmap(px(30), px(16), c["panel_text"],
+                                                     max(1.6, 2.0 * self.scale))), sticky="")
+        # The menu at the top right
+        self._element(f"{T}.Nav.bg", clear("nav"),
+                      ("pressed", box("nav_p", c["panel_on"])),
+                      ("active", box("nav_a", c["panel_hover"])),
+                      ("focus", box("nav_f", c["panel"], c["panel_muted"])), **nine(8))
+        self._element(f"{T}.NavOn.bg", box("nav_on", c["panel_on"]),
+                      ("focus", box("nav_on_f", c["panel_on"], c["panel_text"])), **nine(8))
+
+        # Next to the status: a ring while the VPN is off, filled in while it is on
+        d = px(14)
+        for key, color, inner in (("idle", c["panel_muted"], 2.0), ("busy", c["go"], 2.0),
+                                  ("on", c["go"], 9.0), ("error", c["panel_warn"], 4.5)):
+            dot = Pixmap(d, d)
+            dot.fill(sdf_circle(d / 2, d / 2, 6.5 * self.scale), color)
+            if inner < 6.5:
+                dot.fill(sdf_circle(d / 2, d / 2, (6.5 - inner) * self.scale), c["panel"])
+            keep("dot_" + key, dot)
+        self.images[T, "power"] = PowerArt(px(24), px(24) / 2, 0.68).render(
+            self.root, [], c["on_go"])
 
         # On/off switches
         w, h = px(36), px(20)
-        off = keep("sw_off", switch_pixmap(w, h, c["border_strong"], "#ffffff", False))
-        on = keep("sw_on", switch_pixmap(w, h, c["accent"], "#ffffff", True))
+        off = keep("sw_off", switch_pixmap(w, h, c["border_strong"], c["surface"], False))
+        on = keep("sw_on", switch_pixmap(w, h, c["accent"], c["surface"], True))
         off_d = keep("sw_off_d", switch_pixmap(w, h, c["surface3"], c["disabled"], False))
         on_d = keep("sw_on_d", switch_pixmap(w, h, mix(c["accent"], c["surface"], 0.6),
-                                             mix("#ffffff", c["surface"], 0.35), True))
+                                             c["surface"], True))
         self._element(f"{T}.Switch.ind", off, ("disabled", "selected", on_d),
                       ("disabled", off_d), ("selected", on), sticky="")
 
-        # Slim scrollbars: one for the white card, one for recessed panels
+        # Slim scrollbars: one for the sheet, one for recessed parts
         tw = px(14)
         for key, color in (("trough", c["surface"]), ("trough2", c["surface2"])):
             trough = Pixmap(tw, px(64))
@@ -2020,17 +2322,38 @@ class Skin:
                       ("active", thumb("thumb_a", c["muted"])),
                       border=r, padding=0, sticky="nsew", width=2 * r, height=px(28))
 
+    def flag(self, code: str) -> tk.PhotoImage | str:
+        """The country's flag for the dock ("" if there is none)."""
+        key = "flag", code
+        if key not in self.images:
+            if self._flags is None:
+                self._flags = read_flags()
+            w, h = self.px(46), self.px(34.5)
+            self.images[key] = photo_from_rgba(
+                self.root, w, h, flag_rgba(self._flags[code], w, h, self.px(5))
+            ) if code in self._flags else ""
+        return self.images[key]
+
+    @staticmethod
+    def fit(text: str, font: tkfont.Font, width: int) -> str:
+        """The text, cut off with "…" if it's wider than that."""
+        if font.measure(text) <= width:
+            return text
+        while text and font.measure(text + "…") > width:
+            text = text[:-1].rstrip()
+        return text + "…"
+
     # ---- styles ---------------------------------------------------------------
 
     def apply(self, name: str) -> None:
-        """Switch every ttk widget to the light or dark theme."""
+        """Switch every ttk widget to the normal ("light") or dark look."""
         self.name = T = name
         c = self.c = THEMES[name]
         if T not in self._made:
             self._make_elements(T, c)
             self._made.add(T)
         px, st = self.px, self.style
-        self.root.configure(background=c["bg"])
+        self.root.configure(background=c["sea"])
 
         st.configure(".", background=c["surface"], foreground=c["text"], font=self.f_base,
                      bordercolor=c["border"], lightcolor=c["surface"], darkcolor=c["surface"],
@@ -2045,29 +2368,31 @@ class Skin:
         def rounded(element):
             return [("Panel.background", {"sticky": "nsew"}), (element, {"sticky": "nsew"})]
         st.configure("TFrame", background=c["surface"])
-        st.configure("Window.TFrame", background=c["bg"])
-        st.layout("Card.TFrame", rounded(f"{T}.Card.bg"))
-        st.configure("Card.TFrame", background=c["bg"])
+        st.configure("Panel.TFrame", background=c["panel"])
+        st.configure("PanelLine.TFrame", background=c["panel_line"])
+        st.layout("Seg.TFrame", rounded(f"{T}.Seg.bg"))
+        st.configure("Seg.TFrame", background=c["panel"])
         st.layout("Inset.TFrame", rounded(f"{T}.Inset.bg"))
         st.configure("Inset.TFrame", background=c["surface"])
-        st.layout("Banner.TFrame", rounded(f"{T}.Banner.bg"))
-        st.configure("Banner.TFrame", background=c["surface"])
-        st.configure("BannerFill.TFrame", background=c["banner_bg"])
-        st.layout("Info.TFrame", rounded(f"{T}.Info.bg"))
-        st.configure("Info.TFrame", background=c["surface"])
-        st.configure("InfoFill.TFrame", background=c["info_bg"])
+        st.configure("Banner.TFrame", background=c["banner_bg"])
+        st.configure("Info.TFrame", background=c["info_bg"])
 
-        # Text
+        # Text (without the border that clam draws around labels, so that text lines up
+        # with the buttons above and below it)
+        st.layout("TLabel", [("Label.fill", {"sticky": "nsew", "children": [
+            ("Label.padding", {"sticky": "nsew", "children": [
+                ("Label.label", {"sticky": "nsew"})]})]})])
         st.configure("TLabel", background=c["surface"], foreground=c["text"], font=self.f_base)
         st.configure("Muted.TLabel", foreground=c["muted"], font=self.f_small)
-        st.configure("Title.TLabel", font=self.f_title)
+        st.configure("Sheet.TLabel", font=self.f_sheet)
         st.configure("Brand.TLabel", font=self.f_brand)
-        st.configure("Key.TLabel", foreground=c["muted"], font=self.f_key)
         st.configure("Link.TLabel", foreground=c["accent"], font=self.f_small)
-        for style, color in (("InsetKey", c["muted"]), ("InsetValue", c["text"]),
-                             ("InsetGood", c["green_text"]), ("InsetWarn", c["amber_text"])):
-            st.configure(f"{style}.TLabel", background=c["surface2"], foreground=color,
-                         font=self.f_small if style == "InsetKey" else self.f_small_strong)
+        for style, color, font in (
+                ("PanelStatus", c["panel_text"], self.f_status[0]),
+                ("PanelText", c["panel_muted"], self.f_text),
+                ("PanelValue", c["panel_text"], self.f_text_strong),
+                ("PanelWarn", c["panel_warn"], self.f_text_strong)):
+            st.configure(f"{style}.TLabel", foreground=color, font=font, background=c["panel"])
         st.configure("Banner.TLabel", background=c["banner_bg"], foreground=c["banner_fg"],
                      font=self.f_small)
         st.configure("BannerTitle.TLabel", background=c["banner_bg"],
@@ -2083,43 +2408,41 @@ class Skin:
                     (element, {"sticky": "nsew", "children": [
                         ("Button.padding", {"sticky": "nsew", "children": [
                             ("Button.label", {"sticky": "nsew"})]})]})]
-        big, normal, small = (px(14), px(9)), (px(14), px(7)), (px(10), px(4))
+        normal, small = (px(14), px(7)), (px(10), px(4))
         st.layout("TButton", button(f"{T}.Btn.bg"))
         st.configure("TButton", background=c["surface"], foreground=c["text"],
                      font=self.f_base, padding=normal, anchor="center", width=-6,
                      relief="flat", borderwidth=0)
         st.map("TButton", background=[], foreground=[("disabled", c["disabled"])],
                bordercolor=[], lightcolor=[], darkcolor=[])
-        st.layout("Action.TButton", button(f"{T}.Btn.bg"))
-        st.configure("Action.TButton", font=self.f_strong, padding=big)
-        st.layout("Primary.TButton", button(f"{T}.Primary.bg"))
-        st.configure("Primary.TButton", foreground=c["on_accent"], font=self.f_strong,
-                     padding=big)
-        st.layout("Danger.TButton", button(f"{T}.Danger.bg"))
-        st.configure("Danger.TButton", foreground=c["red_text"], font=self.f_strong,
-                     padding=big)
-        st.layout("Banner.TButton", button(f"{T}.Btn.bg"))
-        st.configure("Banner.TButton", background=c["banner_bg"])
-        st.layout("Info.TButton", button(f"{T}.Btn.bg"))
-        st.configure("Info.TButton", background=c["info_bg"])
+        for style, color in (("Go", c["on_go"]), ("Quiet", c["panel_text"])):
+            st.layout(f"{style}.TButton", button(f"{T}.{style}.bg"))
+            st.configure(f"{style}.TButton", background=c["panel"], foreground=color,
+                         font=self.f_go, padding=(px(14), px(10)), space=px(10))
+            st.map(f"{style}.TButton", foreground=[("disabled", c["panel_muted"])])
+        for style, color, font in (("Option", c["panel_muted"], self.f_option),
+                                   ("OptionOn", c["seg_on_text"], self.f_option_on)):
+            st.layout(f"{style}.TButton", button(f"{T}.{style}.bg"))
+            st.configure(f"{style}.TButton", background=c["seg"], foreground=color, font=font,
+                         padding=(px(17), px(12)), width=0)
+            st.map(f"{style}.TButton", foreground=[
+                ("disabled", mix(c["panel_muted"], c["seg"], 0.55))])
+        for style in ("Nav", "NavOn"):
+            st.layout(f"{style}.TButton", button(f"{T}.{style}.bg"))
+            st.configure(f"{style}.TButton", background=c["panel"], foreground=c["panel_text"],
+                         font=self.f_text_strong, padding=(px(14), px(8)), width=0)
+        for style, key in (("Banner", "banner"), ("Info", "info")):
+            st.layout(f"{style}.TButton", button(f"{T}.{style}.bg"))
+            st.configure(f"{style}.TButton", background=c[key + "_bg"],
+                         foreground=c[key + "_fg"])
         st.layout("InfoPrimary.TButton", button(f"{T}.Primary.bg"))
-        st.configure("InfoPrimary.TButton", background=c["info_bg"], foreground=c["on_accent"],
+        st.configure("InfoPrimary.TButton", background=c["info_bg"], foreground=c["on_go"],
                      font=self.f_strong)
         st.layout("Ghost.TButton", button(f"{T}.Ghost.bg"))
         st.configure("Ghost.TButton", foreground=c["muted"], font=self.f_small, padding=small)
-        st.layout("Tab.TButton", button(f"{T}.Ghost.bg"))
-        st.configure("Tab.TButton", foreground=c["muted"], font=self.f_strong,
-                     padding=(px(14), px(6)))
-        st.layout("TabOn.TButton", button(f"{T}.Tab.bg"))
-        st.configure("TabOn.TButton", foreground=c["text"], font=self.f_strong,
-                     padding=(px(14), px(6)))
-        for style, element, color in (("Seg", "SegOff", c["muted"]), ("SegOn", "SegOn", c["text"])):
-            st.layout(f"{style}.TButton", button(f"{T}.{element}.bg"))
-            st.configure(f"{style}.TButton", background=c["surface2"], foreground=color,
-                         font=self.f_small_strong, padding=(px(6), px(5)), width=0)
-        # Buttons in the "close?" dialog: colored like the big ones, normal height
+        # Buttons in the "close?" dialog
         st.layout("SmallPrimary.TButton", button(f"{T}.Primary.bg"))
-        st.configure("SmallPrimary.TButton", foreground=c["on_accent"], font=self.f_strong)
+        st.configure("SmallPrimary.TButton", foreground=c["on_go"], font=self.f_strong)
         st.layout("SmallDanger.TButton", button(f"{T}.Danger.bg"))
         st.configure("SmallDanger.TButton", foreground=c["red_text"], font=self.f_strong)
 
@@ -2136,23 +2459,23 @@ class Skin:
         st.configure("Setting.Switch.TCheckbutton", font=self.f_strong)
         st.configure("Strong.TLabel", font=self.f_strong)
 
-        # Country box
+        # Location box
         st.layout("TCombobox", [
             ("Combobox.background", {"sticky": "nsew"}),
             (f"{T}.Field.bg", {"sticky": "nsew", "children": [
                 (f"{T}.Combo.arrow", {"side": "right", "sticky": ""}),
                 ("Combobox.padding", {"expand": "1", "sticky": "nsew", "children": [
                     ("Combobox.textarea", {"sticky": "nsew"})]})]})])
-        st.configure("TCombobox", background=c["surface"], foreground=c["text"],
-                     fieldbackground=c["surface2"], selectbackground=c["surface2"],
-                     selectforeground=c["text"], padding=(px(10), px(7), px(2), px(7)))
+        st.configure("TCombobox", background=c["panel"], foreground=c["panel_text"],
+                     fieldbackground=c["panel"], selectbackground=c["panel"],
+                     selectforeground=c["panel_text"], padding=(px(7), px(3), 0, px(3)))
         st.map("TCombobox", background=[], fieldbackground=[], bordercolor=[],
-               foreground=[("disabled", c["disabled"])], arrowcolor=[],
+               foreground=[("disabled", c["panel_muted"])], arrowcolor=[],
                selectbackground=[], selectforeground=[])
-        st.configure("ComboboxPopdownFrame", background=c["surface2"],
-                     bordercolor=c["border_strong"], lightcolor=c["surface2"],
-                     darkcolor=c["surface2"], relief="solid", borderwidth=1)
-        for option, value in (("background", c["surface2"]), ("foreground", c["text"]),
+        st.configure("ComboboxPopdownFrame", background=c["surface"],
+                     bordercolor=c["border_strong"], lightcolor=c["surface"],
+                     darkcolor=c["surface"], relief="solid", borderwidth=1)
+        for option, value in (("background", c["surface"]), ("foreground", c["text"]),
                               ("selectBackground", c["sel_bg"]),
                               ("selectForeground", c["sel_fg"]), ("font", self.f_base)):
             self.root.option_add("*TCombobox*Listbox." + option, value)
@@ -2188,13 +2511,13 @@ class Skin:
             st.map("Off." + style, background=[])
 
     def style_dropdown(self, combobox: ttk.Combobox) -> None:
-        """The country box's drop-down list is an old-style Tk listbox; recolor
+        """The location box's drop-down list is an old-style Tk listbox; recolor
         it by hand so it matches the theme."""
         c = self.c
         try:
             popdown = self.root.tk.call("ttk::combobox::PopdownWindow", combobox)
             self.root.tk.call(f"{popdown}.f.l", "configure",
-                              "-background", c["surface2"], "-foreground", c["text"],
+                              "-background", c["surface"], "-foreground", c["text"],
                               "-selectbackground", c["sel_bg"],
                               "-selectforeground", c["sel_fg"], "-font", self.f_base,
                               "-borderwidth", self.px(6), "-relief", "flat",
@@ -2203,124 +2526,417 @@ class Skin:
             pass
 
 
-class PowerButton(tk.Canvas):
-    """The big round on/off button, with a spinner while connecting."""
+class Chart(tk.Canvas):
+    """The map that fills the window: a dot with the lowest ping for every country that
+    has servers, and the line from you to the server. The other parts of the window lie
+    on it as cards (see put() and App._arrange)."""
 
-    DOTS = 10
+    TRAVEL_MS = 1700          # how long the dot takes along the line while connecting
 
-    def __init__(self, parent, skin: Skin, command):
-        px = skin.px
-        self.radius = px(50)
-        self.spread = px(20)
-        size = 2 * (self.radius + self.spread + px(4))
-        super().__init__(parent, width=size, height=size, highlightthickness=0, bd=0)
+    def __init__(self, parent, skin: "Skin", on_pick):
+        super().__init__(parent, highlightthickness=0, bd=0)
         self.skin = skin
-        self.command = command
-        self.center = size / 2
-        self.art = PowerArt(size, self.radius)
+        self.on_pick = on_pick                # (country code, double-clicked)
         self.c: dict = {}
-        self.cache: dict = {}
-        self.kind = "idle"        # idle, busy, on or error
-        self.enabled = True
-        self.hover = False
-        self.item = self.create_image(self.center, self.center)
-        self.dot_images: list = []
-        self.dot_items = [self.create_image(0, 0, state="hidden") for _ in range(self.DOTS)]
-        self.angle = 0.0
-        self.spin_job = None
-        self.bind("<Button-1>", self._click)
-        self.bind("<Motion>", self._motion)
-        self.bind("<Leave>", lambda e: self._set_hover(False))
+        self.spots = country_spots()
+        self.home = home_country()
+        self.places: dict = {}                # code -> (name, lowest ping or None, servers)
+        self.target: tuple | None = None      # (code, name, ping) of the server
+        self.kind = "idle"                    # idle, busy, on or error
+        self.busy_since = 0.0
+        self.windows: dict = {}               # card -> the canvas item with its contents
+        self.cards: dict = {}                 # card -> ((x0, y0, x1, y1), color, edge color)
+        self.moved = False                    # a card changed since the last refresh()
+        self.view: tuple | None = None        # map_view() of the picture that is shown
+        self.size = (0, 0)
+        self.pictures: dict = {}              # dots and so on, per theme
+        self.line_photo = None
+        self.pins: dict = {}                  # code -> (x, y) on the canvas
+        self.hovered = ""
+        self.path: list = []                  # the line, as points at equal distances
+        self.travel_job = None
+        self.travel_item = None
+        self.draw_job = None
+        self.drawing = 0                      # number of the newest drawing
+        self.map_item = self.create_image(0, 0, anchor="nw")
+        self.map_photo = None
+        self.bind("<Configure>", self._resized, add="+")
+        self.bind("<Motion>", self._hover)
+        self.bind("<Leave>", lambda e: self._show_hover(""))
+        self.bind("<Button-1>", lambda e: self._click(e, False))
+        self.bind("<Double-Button-1>", lambda e: self._click(e, True))
+
+    # ---- the map picture ------------------------------------------------------
 
     def set_palette(self, c: dict) -> None:
         self.c = c
-        self.cache.clear()
-        self.configure(background=c["surface"])
-        d = self.skin.px(7)
-        self.dot_images = []
-        for k in range(self.DOTS):
-            pm = Pixmap(d + 2, d + 2)
-            shrink = 1.0 - 0.45 * k / (self.DOTS - 1)
-            pm.fill(sdf_circle((d + 2) / 2, (d + 2) / 2, d / 2 * shrink), c["amber"],
-                    alpha=1.0 - 0.85 * k / (self.DOTS - 1))
-            self.dot_images.append(pm.photo(self))
-        for item, image in zip(self.dot_items, self.dot_images):
-            self.itemconfigure(item, image=image)
-        self._redraw()
+        self.pictures.clear()
+        self.configure(background=c["sea"])
+        self._draw_soon(0)
 
-    def set_kind(self, kind: str, enabled: bool = True) -> None:
-        self.kind, self.enabled = kind, enabled
-        self._redraw()
-        if kind == "busy":
-            for item in self.dot_items:
-                self.itemconfigure(item, state="normal")
-            if self.spin_job is None:
-                self._spin()
-        else:
-            for item in self.dot_items:
-                self.itemconfigure(item, state="hidden")
-            if self.spin_job is not None:
-                self.after_cancel(self.spin_job)
-                self.spin_job = None
+    def _resized(self, event) -> None:
+        if (event.width, event.height) != self.size:
+            first = self.size == (0, 0)
+            self.size = (event.width, event.height)
+            self._draw_soon(0 if first else 120)
 
-    def _redraw(self) -> None:
-        if not self.c:
+    def _draw_soon(self, delay: int) -> None:
+        """Redraw the map, once the window has stopped changing size."""
+        if self.draw_job is not None:
+            self.after_cancel(self.draw_job)
+        self.draw_job = self.after(delay, self._draw_map)
+
+    def _draw_map(self) -> None:
+        self.draw_job = None
+        width, height = self.size
+        if width < 50 or height < 50 or not self.c:
             return
-        key = (self.kind, self.hover and self.enabled)
-        if key not in self.cache:
-            self.cache[key] = self._render(*key)
-        self.itemconfigure(self.item, image=self.cache[key])
+        self.drawing += 1
+        number, colors, done = self.drawing, dict(self.c), []
+        threading.Thread(target=lambda: done.append(draw_world(width, height, colors)),
+                         daemon=True).start()
 
-    def _render(self, kind: str, hover: bool) -> tk.PhotoImage:
-        c, R = self.c, self.radius
-        ring = max(1.5, 2.0 * self.skin.scale)
-        if kind == "on":
-            layers = [(glow(R, self.spread, 0.42), c["green"]),
-                      (disc(R), c["green_hover"] if hover else c["green"])]
-            icon = c["on_accent"]
+        def finish(tries=0):
+            if number != self.drawing:
+                return                        # a newer one has been started
+            if not done:
+                if tries < 1000:
+                    self.after(15, finish, tries + 1)
+                return
+            self.map_photo = tk.PhotoImage(
+                master=self, data=base64.b64encode(done[0]).decode("ascii"), format="png")
+            self.itemconfigure(self.map_item, image=self.map_photo)
+            self.view = map_view(width, height)
+            self.refresh()
+        self.after(15, finish)
+
+    # ---- the cards on the map -----------------------------------------------------
+
+    def put(self, name: str, window, box: tuple | None, color="", edge="") -> int:
+        """Show a part of the window on the map, on a card with round corners. box is its
+        left, top, width and height (height 0: what the contents need), or None to take it
+        away. Returns where the card ends at the bottom."""
+        tag = "card-" + name
+        if name not in self.windows:
+            self.windows[name] = self.create_window(0, 0, window=window, anchor="nw",
+                                                    state="hidden")
+        item = self.windows[name]
+        if box is None:
+            if self.cards.pop(name, None):
+                self.itemconfigure(item, state="hidden")
+                self.delete(tag)
+                self.moved = True
+            return 0
+        # The contents are a plain rectangle, just small enough to fit inside the corners.
+        px = self.skin.px
+        inset = px(5)
+        x, y, width, height = box
+        bottom = y + (height or window.winfo_reqheight() + 2 * inset)
+        card = ((x, y, x + width, bottom), color, edge)
+        if self.cards.get(name) != card:
+            self.cards[name] = card
+            self.moved = True
+            self.delete(tag)
+            self._round_box(card[0], px(14), edge or color, ("cards", tag))
+            if edge:
+                line = max(1, px(1))
+                self._round_box((x + line, y + line, x + width - line, bottom - line),
+                                px(14) - line, color, ("cards", tag))
+        self.coords(item, x + inset, y + inset)
+        self.itemconfigure(item, state="normal", width=width - 2 * inset,
+                           height=height and height - 2 * inset)
+        return bottom
+
+    def settle(self) -> None:
+        """After the cards have been placed: move the dots and labels out of their way."""
+        if self.moved and self.draw_job is None:      # a new map picture does it as well
+            self.refresh()
+
+    def _round_box(self, box, radius: int, color: str, tags) -> None:
+        """A filled box with round corners: a disc in every corner, and boxes between."""
+        key = ("disc", radius, color)
+        if key not in self.pictures:
+            pm = Pixmap(2 * radius, 2 * radius)
+            pm.fill(sdf_circle(radius, radius, radius), color)
+            self.pictures[key] = pm.photo(self)
+        x0, y0, x1, y1 = box
+        for x in (x0, x1 - 2 * radius):
+            for y in (y0, y1 - 2 * radius):
+                self.create_image(x, y, image=self.pictures[key], anchor="nw", tags=tags)
+        self.create_rectangle(x0 + radius, y0, x1 - radius, y1, width=0, fill=color, tags=tags)
+        self.create_rectangle(x0, y0 + radius, x1, y1 - radius, width=0, fill=color, tags=tags)
+
+    # ---- dots, labels and the line ----------------------------------------------
+
+    def show(self, kind: str, target: tuple | None, places: dict | None = None) -> None:
+        """What to show: the state, the server's (code, name, ping), and the countries."""
+        if places is not None:
+            self.places = places
+        elif (kind, target) == (self.kind, self.target):
+            return
+        if kind != self.kind:
+            self.busy_since = time.monotonic()
+        self.kind, self.target = kind, target
+        self.refresh()
+
+    def _spot(self, code: str) -> tuple | None:
+        if code not in self.spots or self.view is None:
+            return None
+        scale, left, top = self.view
+        x, y = self.spots[code]
+        x, y = x * scale + left, y * scale + top
+        width, height = self.size
+        edge, away = self.skin.px(20), self.skin.px(13)
+
+        def inside(x, y, box):
+            return box[0] - away < x < box[2] + away and box[1] - away < y < box[3] + away
+        x, y = min(max(x, edge), width - edge), min(max(y, edge), height - edge)
+        # A dot under a card goes to the nearest side of it. (A banner is only there for a
+        # while: the dots under that stay where they are.)
+        cards = [card[0] for name, card in self.cards.items() if name != "notice"]
+        for box in cards:
+            if inside(x, y, box):
+                sides = [(box[0] - away, y), (box[2] + away, y),
+                         (x, box[1] - away), (x, box[3] + away)]
+                free = [(math.hypot(a - x, b - y), a, b) for a, b in sides
+                        if edge <= a <= width - edge and edge <= b <= height - edge
+                        and not any(inside(a, b, other) for other in cards)]
+                if free:
+                    _, x, y = min(free)
+        return x, y
+
+    def _picture(self, key: str) -> tk.PhotoImage:
+        if key not in self.pictures:
+            c, scale = self.c, self.skin.scale
+            radius, ring, fill, edge = {
+                "pin": (4.5, 0.0, c["pin"], c["pin"]),
+                "target": (8.0, 0.0, c["route"], c["route"]),
+                "home": (7.3, 2.6, c["sea"], c["route"]),
+                "traveller": (6.0, 2.0, c["route"], c["sea"])}[key]
+            size = 2 * math.ceil(radius * scale + 1)
+            pm = Pixmap(size, size)
+            pm.fill(sdf_circle(size / 2, size / 2, radius * scale), edge)
+            if ring:
+                pm.fill(sdf_circle(size / 2, size / 2, (radius - ring) * scale), fill)
+            self.pictures[key] = pm.photo(self)
+        return self.pictures[key]
+
+    def _words(self, x, y, anchor, text, color, halo, font) -> None:
+        """Text with a thin edge in another color, so it can be read on the map."""
+        d = 1.6 * self.skin.scale
+        for k in range(8):
+            a = k * math.pi / 4
+            self.create_text(x + d * math.cos(a), y + d * math.sin(a), text=text, fill=halo,
+                             font=font, anchor=anchor, tags="live")
+        self.create_text(x, y, text=text, fill=color, font=font, anchor=anchor, tags="live")
+
+    def refresh(self) -> None:
+        """Draw the dots, the labels and the line again."""
+        self._stop_travel()
+        self.delete("live", "hover")
+        self.hovered = ""
+        self.moved = False
+        self.pins.clear()
+        self.path = []
+        if self.view is None or "sheet" in self.cards:
+            return
+        px, c = self.skin.px, self.c
+        taken = [card[0] for card in self.cards.values()]       # what labels mustn't cover
+
+        def show(spot, radius):
+            """Whether a dot isn't under a banner. If so, labels stay off it as well."""
+            x, y = spot
+            box = (x - radius, y - radius, x + radius, y + radius)
+            free = self._free(box, cards)
+            taken.append(box)
+            return free
+        cards = list(taken)
+        code = self.target[0] if self.target else ""
+        end, home = self._spot(code), self._spot(self.home)
+        for name in self.places:
+            spot = self._spot(name)
+            if spot is not None and show(spot, px(5)):
+                self.pins[name] = spot
+        home_free = home is not None and show(home, px(8))
+        if end is not None:
+            line = (self.kind in ("busy", "on") and home is not None and self.home != code)
+            tag = self._place_tag(end, self._tag_text(*self.target[1:]),
+                                  leftwards=line and home[0] > end[0])
+            taken.append(tag)
+            show(end, px(8))
+        if end is not None and line:
+            self._draw_line(home, end, dashed=self.kind == "busy")
+        for name, spot in self.pins.items():
+            if name != code:
+                self.create_image(*spot, image=self._picture("pin"), tags="live")
+        if home_free:
+            self.create_image(*home, image=self._picture("home"), tags="live")
+            self._label(home, "You", c["route"], c["sea"], taken, px(12))
+        # The closest countries get their label first; one that has no room gets none
+        # (pointing at its dot shows it).
+        for name in sorted(self.pins, key=lambda n: (self.places[n][1] or 9999, n)):
+            ping = self.places[name][1]
+            if ping is not None and name != code:
+                self._label(self.pins[name], str(ping), c["pin"], c["pin_halo"], taken, px(10))
+        if end is not None:
+            self.create_image(*end, image=self._picture("target"), tags="live")
+            self._draw_tag(tag, self._tag_text(*self.target[1:]), c["route"], c["route_fg"],
+                           "live")
+        if self.kind == "busy":
+            self._start_travel(end)
+        self.tag_raise("cards")
+
+    @staticmethod
+    def _free(box, taken) -> bool:
+        return all(box[2] <= t[0] or box[0] >= t[2] or box[3] <= t[1] or box[1] >= t[3]
+                   for t in taken)
+
+    def _in_window(self, box, margin) -> bool:
+        return (box[0] >= margin and box[1] >= margin and box[2] <= self.size[0] - margin
+                and box[3] <= self.size[1] - margin)
+
+    def _label(self, spot, text, color, halo, taken, away) -> None:
+        font = self.skin.f_pin
+        width, high = font.measure(text), font.metrics("ascent")
+        x, y = spot
+        for anchor, dx, dy, x0, y0 in (
+                ("w", away, 0, away, -high / 2), ("e", -away, 0, -away - width, -high / 2),
+                ("s", 0, -away * 0.7, -width / 2, -away * 0.7 - high),
+                ("n", 0, away * 0.7, -width / 2, away * 0.7)):
+            box = (x + x0 - 1, y + y0, x + x0 + width + 1, y + y0 + high)
+            if self._in_window(box, 2) and self._free(box, taken):
+                taken.append(box)
+                self._words(x + dx, y + dy, anchor, text, color, halo, font)
+                return
+
+    @staticmethod
+    def _tag_text(name: str, ping: int | None) -> str:
+        return name if ping is None else f"{name} {ping} ms"
+
+    def _place_tag(self, spot, text, leftwards=False) -> tuple:
+        """Where the colored label of a dot goes: next to it (on the left if possible, with
+        leftwards), inside the window and not under a card."""
+        px = self.skin.px
+        width, height = self.skin.f_pin.measure(text) + px(20), px(28)
+        x, y = round(spot[0]), round(spot[1])
+        right, left, most = x + px(15), x - px(15) - width, self.size[0] - px(8) - width
+        places = [(a, b, a + width, b + height) for b in (y - px(33), y + px(5))
+                  for a in ((left, right) if leftwards else (right, left))]
+        places += [(min(max(right, px(8)), most), b, min(max(right, px(8)), most) + width,
+                    b + height) for b in (y - px(15) - height, y + px(15))]
+        cards = [card[0] for card in self.cards.values()]
+        return next((box for box in places if self._in_window(box, px(8))
+                     and self._free(box, cards)), places[-2])
+
+    def _draw_tag(self, box, text, color, text_color, tag) -> None:
+        self._round_box(box, self.skin.px(8), color, tag)
+        self.create_text(box[0] + self.skin.px(10), (box[1] + box[3]) / 2, text=text,
+                         anchor="w", fill=text_color, font=self.skin.f_pin, tags=tag)
+
+    def _draw_line(self, start, end, dashed: bool) -> None:
+        """The curved line from you to the server."""
+        px = self.skin.px
+        distance = math.hypot(end[0] - start[0], end[1] - start[1])
+        middle = ((start[0] + end[0]) / 2,
+                  min(start[1], end[1]) - min(46 * self.view[0], distance * 0.25))
+        curve = []
+        for i in range(101):
+            t = i / 100
+            curve.append(tuple((1 - t) ** 2 * a + 2 * t * (1 - t) * m + t * t * b
+                               for a, m, b in zip(start, middle, end)))
+        # The same curve as points at equal distances (for the dashes and the moving dot)
+        steps, walked, step = [curve[0]], 0.0, max(1.0, self.skin.scale)
+        for (ax, ay), (bx, by) in zip(curve, curve[1:]):
+            length = math.hypot(bx - ax, by - ay)
+            while length and walked + step <= length:
+                walked += step
+                steps.append((ax + (bx - ax) * walked / length,
+                              ay + (by - ay) * walked / length))
+            walked -= length
+        self.path = steps
+        margin = px(4)
+        x0 = int(min(x for x, _ in curve)) - margin
+        y0 = int(min(y for _, y in curve)) - margin
+        raster = Raster(max(x for x, _ in curve) - x0 + margin,
+                        max(y for _, y in curve) - y0 + margin)
+        local = [(x - x0, y - y0) for x, y in steps]
+        if dashed:
+            for i in range(0, len(local) - 1, 16):
+                raster.ribbon(local[i:i + 10], 2.6 * self.skin.scale)
         else:
-            edge = {"idle": c["accent"] if hover else c["border_strong"],
-                    "busy": c["border_strong"], "error": c["red"]}[kind]
-            icon = {"idle": c["accent"] if hover else c["muted"],
-                    "busy": c["amber"], "error": c["red"]}[kind]
-            layers = []
-            if kind == "error":
-                layers.append((glow(R, self.spread, 0.22), c["red"]))
-            elif c["shadow"]:
-                layers.append((glow(R, self.spread * 0.6, c["shadow"]), "#0b1220"))
-            layers += [(disc(R), edge),
-                       (disc(R - ring), c["surface3"] if hover else c["surface2"])]
-        return self.art.render(self, layers, icon)
+            raster.ribbon(local, 2.6 * self.skin.scale)
+        self.line_photo = raster.photo(self, self.c["route"])
+        self.create_image(x0, y0, image=self.line_photo, anchor="nw", tags="live")
 
-    def _spin(self) -> None:
-        self.angle = (self.angle + 9.0) % 360.0
-        orbit = self.radius + self.skin.px(11)
-        for k, item in enumerate(self.dot_items):
-            a = math.radians(self.angle - k * 13.0)
-            self.coords(item, self.center + orbit * math.sin(a),
-                        self.center - orbit * math.cos(a))
-        self.spin_job = self.after(40, self._spin)
+    # ---- the moving dot while connecting -------------------------------------------
 
-    def _inside(self, event) -> bool:
-        return math.hypot(event.x - self.center, event.y - self.center) <= self.radius + 3
+    def _start_travel(self, end) -> None:
+        self.travel_item = self.create_image(0, 0, image=self._picture("traveller"),
+                                             state="hidden", tags="live")
 
-    def _motion(self, event) -> None:
-        self._set_hover(self._inside(event))
+        def move():
+            t = ((time.monotonic() - self.busy_since) * 1000 / self.TRAVEL_MS) % 1.0
+            if self.path:                          # along the line, gently in and out
+                t = t * t * (3 - 2 * t)
+                x, y = self.path[int(t * (len(self.path) - 1))]
+            elif end is not None:                  # no line: around the server's dot
+                r = self.skin.px(15)
+                x = end[0] + r * math.sin(2 * math.pi * t)
+                y = end[1] - r * math.cos(2 * math.pi * t)
+            else:
+                self.travel_job = self.after(40, move)
+                return
+            self.coords(self.travel_item, x, y)
+            self.itemconfigure(self.travel_item, state="normal")
+            self.travel_job = self.after(33, move)
+        move()
 
-    def _set_hover(self, hover: bool) -> None:
-        if hover != self.hover:
-            self.hover = hover
-            self.configure(cursor="hand2" if hover and self.enabled else "")
-            self._redraw()
+    def _stop_travel(self) -> None:
+        if self.travel_job is not None:
+            self.after_cancel(self.travel_job)
+            self.travel_job = None
+        self.travel_item = None
 
-    def _click(self, event) -> None:
-        if self.enabled and self._inside(event):
-            self.command()
+    # ---- the mouse ----------------------------------------------------------------
+
+    def _pin_at(self, x: float, y: float) -> str:
+        near = min(((math.hypot(px_ - x, py_ - y), code)
+                    for code, (px_, py_) in self.pins.items()), default=(1e9, ""))
+        return near[1] if near[0] <= self.skin.px(13) else ""
+
+    def _hover(self, event) -> None:
+        self._show_hover(self._pin_at(event.x, event.y))
+
+    def _show_hover(self, code: str) -> None:
+        if code == self.hovered:
+            return
+        self.hovered = code
+        self.delete("hover")
+        self.configure(cursor="hand2" if code else "")
+        if code in self.places and not (self.target and code == self.target[0]):
+            name, ping, count = self.places[code]
+            text = self._tag_text(name, ping) + f"  ·  {count} server{'s' if count != 1 else ''}"
+            if self.kind in ("busy", "on"):
+                text += "  ·  double-click to switch"
+            self._draw_tag(self._place_tag(self.pins[code], text), text, self.c["pin"],
+                           self.c["pin_halo"], "hover")
+
+    def _click(self, event, twice: bool) -> None:
+        code = self._pin_at(event.x, event.y)
+        if code:
+            self._show_hover("")
+            self.on_pick(code, twice)
 
 
 # --------------------------------------------------------------------------
 # Window
 # --------------------------------------------------------------------------
+
+def with_article(country: str) -> str:
+    """The country's name inside a sentence: "the United Kingdom", "Japan"."""
+    the = country.startswith("United ") or country in ("Netherlands", "Philippines")
+    return f"the {country}" if the else country
+
 
 def fmt_speed(bps: int) -> str:
     mbps = bps / 1_000_000
@@ -2350,6 +2966,8 @@ SORT_KEYS = {
     "users": (lambda s: s.sessions, False),
     "uptime": (lambda s: s.uptime_ms, True),
 }
+
+CARD_WIDTH = 292          # of the status, in design pixels
 
 COLUMNS = [
     # key, heading, width, anchor
@@ -2390,11 +3008,12 @@ class App:
         self.servers: list[Server] = []
         self.filtered: list[Server] = []   # servers in the chosen country, best first
         self.visible: list[Server] = []    # same, in the table's sort order
+        self.best: Server | None = None    # the one Connect tries first
         self.country_labels: dict[str, str] = {}
         self.sort_col: str | None = None
         self.sort_reverse = False
         self.hover_row: str | None = None
-        self.tab = "servers"
+        self.tab = "map"                   # or "servers", "log", "settings"
         self.conn: VpnConnection | None = None
         self.state = "idle"
         self.session = 0                   # bumps whenever the user starts/stops
@@ -2422,6 +3041,7 @@ class App:
         self.tray: TrayIcon | None = None
         self.update: dict | None = None     # a newer version GitHub told us about
         self.update_busy = False
+        self.update_shown = False           # the banner about it
         self.update_job = None
         self.countdown_job = None           # counting down to an automatic update
         self.resuming = RESUME_ARG in sys.argv[1:]   # restarted by an update while connected
@@ -2435,12 +3055,9 @@ class App:
         self.openvpn = find_openvpn(self.settings.get("openvpn_path", ""))
 
         self._build_ui()
-        theme = self.settings.get("theme")
-        if theme not in THEMES:
-            theme = "dark" if system_prefers_dark() else "light"
-        self.set_theme(theme)
+        self.set_theme("dark" if self.settings.get("dark") else "light")
         self._set_state("idle", "Not connected", "Loading the list of free servers…")
-        self._update_openvpn_banner()
+        self._arrange()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.after(100, self._poll)
         self.root.after(1000, self._tick)
@@ -2456,9 +3073,6 @@ class App:
             self._run_in_background(lambda: set_autostart(True), "autostart_refresh")
         self._start_show_listener()
         self._start_tray()
-        # The window's transparency only sticks once the window is on the screen.
-        self.root.bind("<Map>", lambda e: e.widget is self.root and self._show_transparency(),
-                       add="+")
         if TRAY_ARG in sys.argv[1:] and self.tray is not None:
             self.root.withdraw()      # it was next to the clock when it updated: stay there
         if UPDATED_ARG in sys.argv[1:]:
@@ -2483,92 +3097,113 @@ class App:
         root, sk = self.root, self.skin
         px = sk.px
         root.title(APP_NAME)
-        width = min(px(1100), root.winfo_screenwidth() - px(40))
-        height = min(px(620), root.winfo_screenheight() - px(110))
+        width = min(px(1060), root.winfo_screenwidth() - px(40))
+        height = min(px(610), root.winfo_screenheight() - px(110))
         root.geometry(f"{width}x{height}")
-        root.minsize(min(px(1060), width), min(px(580), height))
+        root.minsize(min(px(980), width), min(px(570), height))
 
         def logo(n):   # the app's icon: a blue disc with the power symbol
             return PowerArt(n, n * 0.48, 0.42).render(
                 root, [(disc(n * 0.48), THEMES["light"]["accent"])], "#ffffff")
         sk.images["icons"] = [logo(n) for n in (64, 32, 16)]
-        sk.images["logo"] = logo(px(22))
         try:
             root.iconphoto(True, *sk.images["icons"])
         except tk.TclError:
             pass
 
-        outer = ttk.Frame(root, style="Window.TFrame", padding=px(8))
-        outer.pack(fill="both", expand=True)
-        rim = sk.card_margin              # the cards' shadow lives in this rim
-        pad = rim + px(16)
+        self.chart = Chart(root, sk, self._pick_country)
+        self.chart.pack(fill="both", expand=True)
+        self.chart.bind("<Configure>", lambda e: self._arrange(), add="+")
 
-        # ---------------- left: status and controls ----------------
-        side = ttk.Frame(outer, style="Card.TFrame", padding=pad, width=px(300) + 2 * rim)
-        side.pack(side="left", fill="y")
-        side.pack_propagate(False)
-        inner_width = px(300) - 2 * px(16)
+        # ---------------- the dock at the bottom: where, what for, and the button ----
+        # (made first, so that the Tab key gets there first)
+        dock = self.dock = ttk.Frame(self.chart, style="Panel.TFrame",
+                                     padding=(px(19), 0, px(9), 0))
+        dock.rowconfigure(0, weight=1)
+        dock.columnconfigure(1, weight=1)
+        self.place_flag = ttk.Label(dock, style="PanelText.TLabel", cursor="hand2")
+        self.place_flag.grid(row=0, column=0)
+        place = ttk.Frame(dock, style="Panel.TFrame")
+        place.grid(row=0, column=1, sticky="w")
+        # The country the VPN goes to. It is the list to choose another one from, as well.
+        self.country_var = tk.StringVar(value=ANY_COUNTRY)
+        self.place_var = tk.StringVar()
+        self.place_box = ttk.Frame(place, style="Panel.TFrame", height=px(34))
+        self.place_box.pack_propagate(False)
+        self.place_box.pack(anchor="w")
+        self.country_box = ttk.Combobox(
+            self.place_box, textvariable=self.place_var, height=12, state="readonly",
+            values=[ANY_COUNTRY], font=sk.f_place, cursor="hand2",
+            postcommand=lambda: root.after_idle(self._mark_country))
+        self.country_box.pack(fill="both", expand=True)
+        self.country_box.bind("<<ComboboxSelected>>", lambda e: self._choose_country())
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.country_box.bind(sequence, lambda e: "break")   # don't change it by accident
+        self.place_detail = tk.StringVar()
+        place_label = ttk.Label(place, textvariable=self.place_detail, style="PanelText.TLabel",
+                                padding=(px(8), 0, 0, 0), cursor="hand2")
+        place_label.pack(anchor="w")
+        for label in (self.place_flag, place_label):
+            label.bind("<Button-1>", lambda e: self._open_countries())
 
-        top = ttk.Frame(side)
-        top.pack(fill="x")
-        ttk.Label(top, image=sk.images["logo"]).pack(side="left", padx=(0, px(8)))
-        ttk.Label(top, text=APP_NAME, style="Brand.TLabel").pack(side="left")
-        self.theme_btn = ttk.Button(top, style="Ghost.TButton", takefocus=False,
-                                    command=self.toggle_theme)
-        self.theme_btn.pack(side="right")
-
-        self.power = PowerButton(side, sk, self.primary_action)
-        self.power.pack(pady=(px(2), 0))
-        self.status_var = tk.StringVar()
-        ttk.Label(side, textvariable=self.status_var, style="Title.TLabel",
-                  anchor="center").pack(fill="x")
-        detail_box = ttk.Frame(side, height=3 * sk.f_small.metrics("linespace") + px(2))
-        detail_box.pack(fill="x", pady=(px(2), px(10)))
-        detail_box.pack_propagate(False)
-        self.detail_var = tk.StringVar()
-        ttk.Label(detail_box, textvariable=self.detail_var, style="Muted.TLabel", anchor="n",
-                  justify="center", wraplength=inner_width - px(10)
-                  ).pack(fill="both", expand=True)
-
-        ttk.Label(side, text="USE THE VPN FOR", style="Key.TLabel").pack(anchor="w")
-        modes = ttk.Frame(side, style="Inset.TFrame", padding=px(3))
-        modes.pack(fill="x", pady=(px(4), px(10)))
+        modes = ttk.Frame(dock, style="Seg.TFrame", padding=px(5))
+        modes.grid(row=0, column=2, padx=(px(12), px(26)))
         self.mode_buttons = {}
-        for column, (key, text) in enumerate((("all", "Everything"), ("discord", "Discord only"))):
-            button = ttk.Button(modes, text=text, style="Seg.TButton", takefocus=False,
+        for key, text in (("all", "Everything"), ("discord", "Discord only")):
+            button = ttk.Button(modes, text=text, style="Option.TButton", cursor="hand2",
                                 command=lambda k=key: self.set_mode(k))
+            column = len(self.mode_buttons)
             button.grid(row=0, column=column, sticky="ew")
-            modes.columnconfigure(column, weight=1, uniform="modes")
+            modes.columnconfigure(column, minsize=sk.f_option_on.measure(text) + px(40))
             self.mode_buttons[key] = button
         if not SPLIT_SUPPORTED:
             self.mode_buttons["discord"].state(["disabled"])
-        self._show_mode()
+        self.action_btn = ttk.Button(dock, text="Connect", style="Go.TButton", compound="left",
+                                     cursor="hand2", command=self.primary_action)
+        self.action_btn.grid(row=0, column=3, sticky="ew", ipady=px(8))
+        dock.columnconfigure(3, minsize=px(206))
 
-        ttk.Label(side, text="LOCATION", style="Key.TLabel").pack(anchor="w")
-        self.country_var = tk.StringVar(value=ANY_COUNTRY)
-        self.country_box = ttk.Combobox(side, textvariable=self.country_var, height=12,
-                                        state="readonly", values=[ANY_COUNTRY])
-        self.country_box.pack(fill="x", pady=(px(4), px(10)))
-        self.country_box.bind("<<ComboboxSelected>>", lambda e: self._on_country_change())
-        self.action_btn = ttk.Button(side, text="Quick Connect", style="Primary.TButton",
-                                     command=self.primary_action)
-        self.action_btn.pack(fill="x")
+        # ---------------- the menu at the top right ----------------
+        self.menu = ttk.Frame(self.chart, style="Panel.TFrame")
+        self.tab_buttons = {}
+        for key, text in (("servers", "Server list"), ("log", "Log"), ("settings", "Settings")):
+            button = ttk.Button(self.menu, text=text, style="Nav.TButton", cursor="hand2",
+                                command=lambda k=key: self.show_tab("map" if self.tab == k else k))
+            button.pack(side="left", padx=(px(2) if self.tab_buttons else 0, 0))
+            self.tab_buttons[key] = button
 
-        info = ttk.Frame(side, style="Inset.TFrame", padding=(px(12), px(8)))
-        info.pack(fill="x", pady=(px(12), 0))
-        info.columnconfigure(1, weight=1)
+        # ---------------- the card at the top left: the status ----------------
+        self.card = ttk.Frame(self.chart, style="Panel.TFrame",
+                              padding=(px(19), px(15), px(19), px(17)))
+        self.card.columnconfigure(1, weight=1)
+        self.card.bind("<Configure>", lambda e: self._arrange())
+        self.status_dot = ttk.Label(self.card, style="PanelText.TLabel",
+                                    padding=(0, px(2), px(11), 0))
+        self.status_dot.grid(row=0, column=0)
+        self.status_var = tk.StringVar()
+        self.status_label = ttk.Label(self.card, textvariable=self.status_var, justify="left",
+                                      style="PanelStatus.TLabel", wraplength=px(222))
+        self.status_label.grid(row=0, column=1, sticky="w")
+        self.detail_var = tk.StringVar()
+        ttk.Label(self.card, textvariable=self.detail_var, style="PanelText.TLabel",
+                  wraplength=px(CARD_WIDTH - 48), justify="left"
+                  ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
+        ttk.Frame(self.card, style="PanelLine.TFrame", height=max(1, px(1))
+                  ).grid(row=2, column=0, columnspan=2, sticky="ew", pady=px(16))
+        facts = ttk.Frame(self.card, style="Panel.TFrame")
+        facts.grid(row=3, column=0, columnspan=2, sticky="ew")
+        facts.columnconfigure(1, weight=1)
         self.ip_var = tk.StringVar(value="Checking…")
-        self.server_var = tk.StringVar(value="—")
         self.clock_var = tk.StringVar(value="—")
-        for i, (key, var) in enumerate((("Your IP address", self.ip_var),
-                                        ("Server", self.server_var),
-                                        ("Connected for", self.clock_var))):
-            ttk.Label(info, text=key, style="InsetKey.TLabel").grid(
-                row=i, column=0, sticky="w", pady=px(3))
-            value = ttk.Label(info, textvariable=var, style="InsetValue.TLabel")
-            value.grid(row=i, column=1, sticky="e", pady=px(3))
-            if var is self.ip_var:
-                self.ip_label = value
+        self.fact_labels = {}
+        for row, (text, var) in enumerate((("Connected for", self.clock_var),
+                                           ("Your IP address", self.ip_var))):
+            key = ttk.Label(facts, text=text, style="PanelText.TLabel")
+            key.grid(row=row, column=0, sticky="w", pady=(0, px(5)))
+            value = ttk.Label(facts, textvariable=var, style="PanelValue.TLabel")
+            value.grid(row=row, column=1, sticky="e", pady=(0, px(5)))
+            self.fact_labels[text] = (key, value)
+        self.ip_label = value
 
         self.dns_var = tk.BooleanVar(value=bool(self.settings["prevent_dns_leaks"]))
         self.failover_var = tk.BooleanVar(value=bool(self.settings["auto_failover"]))
@@ -2577,26 +3212,12 @@ class App:
         self.reconnect_var = tk.BooleanVar(value=bool(self.settings["auto_reconnect"]))
         self.tray_var = tk.BooleanVar(value=bool(self.settings["tray"]))
 
-        # ---------------- right: servers, log and settings ----------------
-        main = ttk.Frame(outer, style="Card.TFrame", padding=pad)
-        main.pack(side="left", fill="both", expand=True)
-
-        head = ttk.Frame(main)
-        head.pack(fill="x")
-        self.tab_buttons = {}
-        for key, text in (("servers", "Servers"), ("log", "Log"), ("settings", "Settings")):
-            button = ttk.Button(head, text=text, style="Tab.TButton", takefocus=False,
-                                command=lambda k=key: self.show_tab(k))
-            button.pack(side="left", padx=(0, px(4)))
-            self.tab_buttons[key] = button
-        self.refresh_btn = ttk.Button(head, text="Refresh list", command=self.refresh_servers)
-        self.refresh_btn.pack(side="right")
-        self.list_note = tk.StringVar()
-        ttk.Label(head, textvariable=self.list_note, style="Muted.TLabel"
-                  ).pack(side="right", padx=(0, px(12)))
+        # ---------------- under the menu: banners (one at a time) ----------------
+        self.notices = ttk.Frame(self.chart)
+        self.notices.bind("<Configure>", lambda e: self._arrange())
 
         # "Install OpenVPN" banner (shown only when it's missing)
-        self.banner = ttk.Frame(main, style="Banner.TFrame", padding=(px(14), px(12)))
+        self.banner = ttk.Frame(self.notices, style="Banner.TFrame", padding=(px(13), px(9)))
         ttk.Label(self.banner, text="One more step: install OpenVPN",
                   style="BannerTitle.TLabel").pack(anchor="w")
         banner_text = ttk.Label(
@@ -2605,7 +3226,7 @@ class App:
                  "connection. Install it with the default options, then press "
                  "“Check again”.")
         banner_text.pack(anchor="w", fill="x", pady=(px(2), px(10)))
-        banner_buttons = ttk.Frame(self.banner, style="BannerFill.TFrame")
+        banner_buttons = ttk.Frame(self.banner, style="Banner.TFrame")
         banner_buttons.pack(anchor="w")
         for text, command in (
                 ("Download OpenVPN", lambda: webbrowser.open(OPENVPN_DOWNLOAD_URL)),
@@ -2615,7 +3236,7 @@ class App:
                        command=command).pack(side="left", padx=(0, px(8)))
 
         # "A new version is available" banner (shown only then)
-        self.update_banner = ttk.Frame(main, style="Info.TFrame", padding=(px(14), px(12)))
+        self.update_banner = ttk.Frame(self.notices, style="Info.TFrame", padding=(px(13), px(9)))
         self.update_title = tk.StringVar()
         self.update_text = tk.StringVar()
         ttk.Label(self.update_banner, textvariable=self.update_title,
@@ -2623,7 +3244,7 @@ class App:
         update_label = ttk.Label(self.update_banner, textvariable=self.update_text,
                                  style="Info.TLabel", justify="left")
         update_label.pack(anchor="w", fill="x", pady=(px(2), px(10)))
-        update_buttons = ttk.Frame(self.update_banner, style="InfoFill.TFrame")
+        update_buttons = ttk.Frame(self.update_banner, style="Info.TFrame")
         update_buttons.pack(anchor="w")
         self.update_now_btn = ttk.Button(update_buttons, text="Update now",
                                          style="InfoPrimary.TButton", command=self.install_update)
@@ -2636,7 +3257,19 @@ class App:
                                            command=self._hide_update)
         self.update_later_btn.pack(side="left")
 
-        self.stack = ttk.Frame(main)
+        # ---------------- under them: the sheet with the server list, log or settings ----
+        sheet = self.sheet = ttk.Frame(self.chart, padding=(px(15), px(9)))
+        head = ttk.Frame(sheet)
+        head.pack(fill="x")
+        self.sheet_title = ttk.Label(head, style="Sheet.TLabel")
+        self.sheet_title.pack(side="left")
+        ttk.Button(head, text="Back to map", command=lambda: self.show_tab("map")
+                   ).pack(side="right")
+        self.refresh_btn = ttk.Button(head, text="Refresh list", command=self.refresh_servers)
+        self.list_note = tk.StringVar()
+        self.list_note_label = ttk.Label(head, textvariable=self.list_note, style="Muted.TLabel")
+
+        self.stack = ttk.Frame(sheet)
         self.stack.pack(fill="both", expand=True, pady=(px(10), 0))
         self.stack.rowconfigure(0, weight=1)
         self.stack.columnconfigure(0, weight=1)
@@ -2666,7 +3299,7 @@ class App:
         self.tree.bind("<Leave>", lambda e: self._set_hover_row(None))
 
         below = ttk.Frame(servers_view)
-        below.pack(fill="x", pady=(px(10), 0))
+        below.pack(side="bottom", fill="x", pady=(px(10), 0), before=table)
         self.connect_sel_btn = ttk.Button(below, text="Connect to selected server",
                                           command=self.connect_selected)
         self.connect_sel_btn.pack(side="left")
@@ -2685,7 +3318,7 @@ class App:
         log_scroll.pack(side="right", fill="y")
         self.log_text.pack(side="left", fill="both", expand=True)
         log_buttons = ttk.Frame(log_view)
-        log_buttons.pack(fill="x", pady=(px(10), 0))
+        log_buttons.pack(side="bottom", fill="x", pady=(px(10), 0), before=log_box)
         ttk.Button(log_buttons, text="Copy log", command=self.copy_log).pack(side="left")
         ttk.Label(log_buttons, style="Muted.TLabel",
                   text="If something goes wrong, the answer is usually in here."
@@ -2769,25 +3402,15 @@ class App:
         setting("Closing the window",
                 "The X button asks whether to keep Free VPN running in the background or to "
                 "quit. While it is minimized, the VPN stays on.")
-        setting("Window transparency",
-                "Lets what's behind Free VPN show through its window. \u201cSolid\u201d "
-                "turns it off.")
-        looks = ttk.Frame(settings_body, style="Inset.TFrame", padding=px(3))
-        looks.pack(anchor="w", pady=(px(4), px(2)))
-        self.transparency_buttons = {}
-        for column, (key, text) in enumerate(TRANSPARENCY_NAMES):
-            button = ttk.Button(looks, text=text, style="Seg.TButton", takefocus=False,
-                                command=lambda k=key: self.set_transparency(k))
-            button.grid(row=0, column=column, sticky="ew", ipadx=px(8))
-            looks.columnconfigure(column, weight=1, uniform="looks")
-            self.transparency_buttons[key] = button
-        self._show_transparency()
         self.check_updates_var = tk.BooleanVar(value=bool(self.settings["check_updates"]))
         setting("Update automatically",
                 "Looks for a new version of Free VPN on GitHub when it opens and twice a day, "
                 f"and installs it by itself after a {UPDATE_COUNTDOWN}-second warning. Free VPN "
                 "closes for a few seconds, then opens again and reconnects.",
                 self.check_updates_var)
+        self.dark_var = tk.BooleanVar(value=bool(self.settings["dark"]))
+        setting("Dark look", "The map at night: dark blue, with orange buttons.",
+                self.dark_var, command=lambda: self.toggle_theme(self.dark_var.get()))
         version_row = ttk.Frame(settings_body)
         version_row.pack(fill="x", pady=(px(6), px(4)))
         ttk.Label(version_row, text=f"You have version {APP_VERSION}.", style="Muted.TLabel"
@@ -2807,8 +3430,8 @@ class App:
                 bind_wheel(child)
         bind_wheel(canvas)
 
-        foot = ttk.Frame(main)
-        foot.pack(fill="x", pady=(px(10), 0))
+        foot = ttk.Frame(servers_view)
+        foot.pack(side="bottom", fill="x", pady=(px(10), 0), before=below)
         link = ttk.Label(foot, text="vpngate.net", style="Link.TLabel", cursor="hand2")
         link.pack(side="right", anchor="s")
         link.bind("<Button-1>", lambda e: webbrowser.open(VPNGATE_URL))
@@ -2820,35 +3443,51 @@ class App:
         footer.pack(side="left", fill="x", expand=True)
 
         def rewrap(event):
-            inside = event.width - 2 * pad
-            footer.configure(wraplength=max(inside - px(110), px(200)))
-            banner_text.configure(wraplength=max(inside - px(30), px(200)))
-            update_label.configure(wraplength=max(inside - px(30), px(200)))
             for label in explanations:
-                label.configure(wraplength=max(inside - px(70), px(200)))
-        main.bind("<Configure>", rewrap)
+                label.configure(wraplength=max(event.width - px(60), px(200)))
+        canvas.bind("<Configure>", rewrap, add="+")
+        self.wrapped = [(footer, px(110)), (banner_text, 0), (update_label, 0)]
 
-    def set_transparency(self, key: str) -> None:
-        self.settings["transparency"] = key if key in TRANSPARENCY else "solid"
-        save_settings(self.settings)
-        self._show_transparency()
+    def _arrange(self) -> None:
+        """Put the status, the menu, the dock, a banner and the sheet in their places on
+        the map."""
+        px, chart, c = self.skin.px, self.chart, self.skin.c
+        width, height = chart.winfo_width(), chart.winfo_height()
+        if width < px(400) or height < px(200):
+            return                                     # the window isn't there yet
+        gap, between, navy = px(20), px(12), c["panel"]
+        chart.put("card", self.card, (gap, gap, px(CARD_WIDTH), 0), navy)
+        menu = self.menu.winfo_reqwidth() + 2 * px(5)
+        top = between + chart.put("menu", self.menu, (width - gap - menu, gap, menu, 0), navy)
+        dock = height - gap - px(88)
+        chart.put("dock", self.dock, (gap, dock, width - 2 * gap, px(88)), navy)
+        left = gap + px(CARD_WIDTH) + px(14)
+        inside = width - left - gap
+        for label, less in self.wrapped:
+            label.configure(wraplength=max(inside - px(36) - less, px(200)))
 
-    def _show_transparency(self) -> None:
-        key = self.settings.get("transparency")
-        if key not in TRANSPARENCY:
-            key = DEFAULT_SETTINGS["transparency"]
-        try:
-            self.root.attributes("-alpha", TRANSPARENCY[key])
-        except tk.TclError:
-            pass          # (a system that can't do see-through windows)
-        for k, button in self.transparency_buttons.items():
-            button.configure(style="SegOn.TButton" if k == key else "Seg.TButton")
+        notice = (self.update_banner if self.update_shown
+                  else self.banner if not self.openvpn else None)
+        for banner in (self.update_banner, self.banner):
+            if banner is notice and not banner.winfo_manager():
+                banner.pack(fill="x")
+            elif banner is not notice:
+                banner.pack_forget()
+        look = "info" if notice is self.update_banner else "banner"
+        end = chart.put("notice", self.notices, notice and (left, top, inside, 0),
+                        c[look + "_bg"], c[look + "_border"])
+        if notice:
+            top = end + between
+        chart.put("sheet", self.sheet, None if self.tab == "map" else (
+            left, top, inside, max(dock - between - top, px(80))), c["surface"], c["border"])
+        chart.settle()
 
     def set_theme(self, name: str) -> None:
         sk = self.skin
         sk.apply(name)
         c = sk.c
-        self.power.set_palette(c)
+        self.chart.set_palette(c)
+        self._show_mode()
         self.settings_canvas.configure(background=c["surface"])
         self.log_text.configure(background=c["surface2"], foreground=c["text"],
                                 insertbackground=c["text"], selectbackground=c["sel_bg"],
@@ -2860,23 +3499,31 @@ class App:
             needed = max(sk.f_small_strong.measure(heading + " \u25bc"),
                          sk.f_base.measure(sample)) + 2 * sk.px(8) + 6
             self.tree.column(key, minwidth=needed, width=needed)
-        self.tree.tag_configure("current", foreground=c["green_text"])
+        self.tree.tag_configure("current", foreground=c["current"], font=sk.f_strong)
         self.tree.tag_configure("hover", background=c["surface2"])
         self.tree.tag_configure("odd", background=c["stripe"])
-        self.theme_btn.configure(text="Light mode" if name == "dark" else "Dark mode")
         sk.style_dropdown(self.country_box)
-        set_dark_title_bar(self.root, name == "dark")
+        paint_title_bar(self.root, c)
+        self._dress_state()
         self.show_tab(self.tab)
 
-    def toggle_theme(self) -> None:
-        name = "light" if self.skin.name == "dark" else "dark"
-        self.settings["theme"] = name
+    def toggle_theme(self, dark: bool | None = None) -> None:
+        dark = self.skin.name != "dark" if dark is None else bool(dark)
+        self.dark_var.set(dark)
+        self.settings["dark"] = dark
         save_settings(self.settings)
-        self.set_theme(name)
+        self.set_theme("dark" if dark else "light")
 
     def _show_mode(self) -> None:
         for key, button in self.mode_buttons.items():
-            button.configure(style="SegOn.TButton" if key == self.mode else "Seg.TButton")
+            button.configure(style="OptionOn.TButton" if key == self.mode else "Option.TButton")
+
+    def _dress_state(self) -> None:
+        """The pictures that go with the state: the dot next to it and the button's icon."""
+        images, name = self.skin.images, self.skin.name
+        self.status_dot.configure(image=images[name, "dot_" + self._tray_look()[0]])
+        go = str(self.action_btn.cget("style")) == "Go.TButton"
+        self.action_btn.configure(image=images[name, "power"] if go else "")
 
     def set_mode(self, mode: str) -> None:
         """Switch between "all" (everything through the VPN) and "discord"."""
@@ -2892,10 +3539,20 @@ class App:
                                     if s is not server])
 
     def show_tab(self, key: str) -> None:
+        """Show the map, or over it the sheet with "servers", "log" or "settings"."""
         self.tab = key
-        self.views[key].tkraise()
         for name, button in self.tab_buttons.items():
-            button.configure(style="TabOn.TButton" if name == key else "Tab.TButton")
+            button.configure(style="NavOn.TButton" if name == key else "Nav.TButton")
+        if key in self.views:
+            self.views[key].tkraise()
+            self.sheet_title.configure(text=self.tab_buttons[key].cget("text"))
+            if key == "servers":
+                self.refresh_btn.pack(side="right", padx=(0, self.skin.px(8)))
+                self.list_note_label.pack(side="right", padx=(0, self.skin.px(12)))
+            else:
+                self.refresh_btn.pack_forget()
+                self.list_note_label.pack_forget()
+        self._arrange()
 
     # ---- updates ------------------------------------------------------------
 
@@ -2978,7 +3635,7 @@ class App:
         """The blue banner. offer=False: just news (no "Update now"; "OK" closes it)."""
         self.update_title.set(title)
         self.update_text.set(text)
-        if offer and not self.update_now_btn.winfo_ismapped():
+        if offer and not self.update_now_btn.winfo_manager():
             self.update_now_btn.pack(side="left", padx=(0, self.skin.px(8)),
                                      before=self.whats_new_btn)
         elif not offer:
@@ -2986,12 +3643,13 @@ class App:
         self.update_later_btn.configure(text="Not now" if offer else "OK")
         for button in (self.update_now_btn, self.update_later_btn):
             button.state(["disabled"] if busy else ["!disabled"])
-        if not self.update_banner.winfo_ismapped():
-            self.update_banner.pack(fill="x", pady=(self.skin.px(10), 0), before=self.stack)
+        self.update_shown = True
+        self._arrange()
 
     def _hide_update(self) -> None:
         self._stop_countdown()
-        self.update_banner.pack_forget()
+        self.update_shown = False
+        self._arrange()
 
     def install_update(self) -> None:
         """Download the new version, then restart into it."""
@@ -3046,56 +3704,90 @@ class App:
             return
         self.quit()
 
-    def _update_openvpn_banner(self) -> None:
-        if self.openvpn:
-            self.banner.pack_forget()
-        else:
-            self.banner.pack(fill="x", pady=(self.skin.px(10), 0), before=self.stack)
-
     # ---- state -------------------------------------------------------------
 
     def _set_state(self, state: str, title: str, detail: str | None = None) -> None:
         self.state = state
         self.setting_up = False
         self.status_var.set(title)
+        self.status_label.configure(font=next(
+            (font for font in self.skin.f_status if font.measure(title) <= self.skin.px(222)),
+            self.skin.f_status[-1]))
         if detail is not None:
             self.detail_var.set(detail)
         self.root.title(APP_NAME if state == "idle" else f"{APP_NAME} – {title}")
         kind = {"idle": "idle", "connected": "on", "error": "error",
                 "waiting": "error"}.get(state, "busy")
-        self.power.set_kind(kind, enabled=state != "stopping")
         if state in ("idle", "error"):
-            self.action_btn.configure(text="Quick Connect", style="Primary.TButton",
-                                      state="normal")
+            text = "Connect" if self.servers or state == "idle" else "Try again"
+            self.action_btn.configure(text=text, style="Go.TButton", state="normal")
         elif state == "connected":
-            self.action_btn.configure(text="Disconnect", style="Danger.TButton",
-                                      state="normal")
+            self.action_btn.configure(text="Disconnect", style="Go.TButton", state="normal")
         elif state == "stopping":
-            self.action_btn.configure(text="Disconnecting…", style="Action.TButton",
+            self.action_btn.configure(text="Disconnecting…", style="Quiet.TButton",
                                       state="disabled")
         else:
-            self.action_btn.configure(text="Cancel", style="Action.TButton", state="normal")
+            self.action_btn.configure(text="Cancel", style="Quiet.TButton", state="normal")
         self.connect_sel_btn.configure(state="disabled" if state == "stopping" else "normal")
 
-        active = state in ("connecting", "connected", "reconnecting") and self.conn
-        self.server_var.set(f"{self.conn.server.host} · {self.conn.server.proto}"
-                            if active else "—")
         if state == "connected":
             self.connected_at = self.connected_at or time.monotonic()
         elif state != "reconnecting":
             self.connected_at = 0.0
+        self._dress_state()
         self._update_clock()
         self._refresh_row_tags()
         self._update_tray(kind, title)
+        self._show_place()
+
+    def _show_place(self, places: dict | None = None) -> None:
+        """The server's country, in the dock and on the map: the one you're on, or else
+        the one Connect tries first."""
+        server = self.best
+        if self.conn is not None:
+            server = self.conn.server
+        elif self.state == "waiting":
+            server = self.last_server or server
+        elif self.state == "connecting" and self.candidates:
+            server = self.candidates[0]
+        kind = "idle" if self.state == "stopping" else self._tray_look()[0]
+        sk, flag, name, target = self.skin, "", "No servers yet", None
+        facts = []
+        if server is not None:
+            flag, name = sk.flag(server.country_code), server.country
+            target = (server.country_code, name, server.my_ping)
+            if server.my_ping is not None:
+                facts.append(fmt_ping(server.my_ping))
+            if self.conn is not None:
+                facts.append(server.host)
+            elif self._selected_country() == ANY_COUNTRY:
+                facts.insert(0, ANY_COUNTRY)
+        self.place_flag.configure(image=flag, padding=(0, 0, sk.px(7) if flag else 0, 0))
+        name = sk.fit(name, sk.f_place, sk.px(230))
+        self.place_var.set(name)
+        # As wide as the name and the arrow need. Its list is wider, and opens upwards.
+        width = sk.f_place.measure(name) + sk.px(48)
+        self.place_box.configure(width=width)
+        sk.style.configure("TCombobox", postoffset=(
+            0, -sk.px(8), max(0, sk.px(300) - width), 10000))
+        self.place_detail.set(", ".join(facts))
+        self.chart.show(kind, target, places)
 
     def primary_action(self) -> None:
-        """The big round button and the button under it: connect, or stop."""
-        if self.state in ("idle", "error"):
+        """The big button: connect, or stop."""
+        if self.state in ("idle", "error") and not self.servers:
+            self._reload_servers()
+        elif self.state in ("idle", "error"):
             self.quick_connect()
         elif self.state != "stopping":
             self.disconnect()
 
     def _update_clock(self) -> None:
+        for label in self.fact_labels["Connected for"]:
+            if self.connected_at:
+                label.grid()
+            else:
+                label.grid_remove()
         if not self.connected_at:
             self.clock_var.set("—")
             return
@@ -3111,7 +3803,7 @@ class App:
             self.detail_var.set(f"Trying again in {left} s\u2026  (Cancel stops it.)")
         self.root.after(1000, self._tick)
 
-    def _show_ip(self, text: str, style: str = "InsetValue.TLabel") -> None:
+    def _show_ip(self, text: str, style: str = "PanelValue.TLabel") -> None:
         self.ip_var.set(text)
         self.ip_label.configure(style=style)
 
@@ -3361,7 +4053,7 @@ class App:
                 self.list_note.set(note)
                 self._fill_countries()
                 if self.state == "idle" and self.detail_var.get().startswith("Loading"):
-                    self.detail_var.set("Pick a location and press the button to connect.")
+                    self.detail_var.set(READY_TEXT)
                 self._maybe_auto_connect(fresh or any(s.my_ping is not None for s in servers))
             else:
                 self.list_note.set("No server list")
@@ -3371,7 +4063,7 @@ class App:
                 elif self.state in ("idle", "error") and not self.servers:
                     self.auto_connect_pending = False
                     self._set_state("error", "No servers", "Couldn't load the server list. "
-                                    "Check your internet, then press \u201cRefresh list\u201d.")
+                                    "Check your internet, then try again.")
         elif kind == "show":
             self.show_window()
         elif kind == "update_checked":
@@ -3411,11 +4103,11 @@ class App:
                 self._show_ip(ip)     # stays the same on purpose: only Discord uses the VPN
             elif self.state == "connected":
                 if self.original_ip and ip == self.original_ip:
-                    self._show_ip(ip, "InsetWarn.TLabel")
+                    self._show_ip(ip, "PanelWarn.TLabel")
                     self.detail_var.set("Warning: your IP address didn't change, so your "
                                         "traffic may not be going through the VPN.")
                 else:
-                    self._show_ip(ip, "InsetGood.TLabel")
+                    self._show_ip(ip)
             else:
                 self._show_ip(ip)
 
@@ -3454,13 +4146,60 @@ class App:
             counts[s.country] = counts.get(s.country, 0) + 1
         self.country_labels = {ANY_COUNTRY: ANY_COUNTRY}
         for country in sorted(counts, key=str.lower):
-            n = counts[country]
-            self.country_labels[f"{country}  ({n} server{'s' if n != 1 else ''})"] = country
+            self.country_labels[f"{country}  ({counts[country]})"] = country
         self.country_box.configure(values=list(self.country_labels))
         wanted = self.settings.get("country", ANY_COUNTRY)
         label = next((lbl for lbl, c in self.country_labels.items() if c == wanted), ANY_COUNTRY)
         self.country_var.set(label)
         self._apply_filter()
+        places: dict[str, tuple] = {}
+        for s in self.servers:
+            _, ping, count = places.get(s.country_code, ("", None, 0))
+            if s.my_ping is not None:
+                ping = s.my_ping if ping is None else min(ping, s.my_ping)
+            places[s.country_code] = (s.country, ping, count + 1)
+        self._show_place(places)
+
+    def _reload_servers(self) -> None:
+        """The big button while there is no server list."""
+        if str(self.refresh_btn.cget("state")) != "disabled":
+            self._set_state("idle", "Not connected", "Loading the list of free servers…")
+            self.refresh_servers()
+
+    def _pick_country(self, code: str, connect: bool) -> None:
+        """A dot on the map was clicked (connect: double-clicked)."""
+        country = next((s.country for s in self.servers if s.country_code == code), None)
+        label = next((lbl for lbl, c in self.country_labels.items() if c == country), None)
+        if label is None or self.state == "stopping":
+            return
+        self.country_var.set(label)
+        self._on_country_change()
+        if connect and not (self.conn is not None and self.conn.server.country == country):
+            self.quick_connect()
+
+    def _open_countries(self) -> None:
+        """Open the list of countries (a click next to the country's name)."""
+        self.root.tk.call("ttk::combobox::Post", self.country_box)
+
+    def _mark_country(self) -> None:
+        """The list of countries just opened: show which one is chosen now."""
+        popdown = self.root.tk.call("ttk::combobox::PopdownWindow", self.country_box)
+        labels = list(self.country_labels)
+        if self.country_var.get() in labels:
+            row = labels.index(self.country_var.get())
+            for command in (("selection", "clear", 0, "end"), ("selection", "set", row),
+                            ("activate", row), ("see", row)):
+                self.root.tk.call(f"{popdown}.f.l", *command)
+
+    def _choose_country(self) -> None:
+        """A country was chosen from the list. While connected, go there right away."""
+        self.country_var.set(self.place_var.get())
+        self.root.focus_set()
+        self._on_country_change()
+        country = self._selected_country()
+        if (self.conn is not None and self.state in ("connecting", "connected", "reconnecting")
+                and country not in (ANY_COUNTRY, self.conn.server.country)):
+            self.quick_connect()
 
     def _selected_country(self) -> str:
         return self.country_labels.get(self.country_var.get(), ANY_COUNTRY)
@@ -3470,6 +4209,7 @@ class App:
         self.settings["country"] = self._selected_country()
         save_settings(self.settings)
         self._apply_filter()
+        self._show_place()
 
     def _apply_filter(self) -> None:
         country = self._selected_country()
@@ -3487,8 +4227,9 @@ class App:
         if self.sort_col:
             rows = sorted(self.filtered, key=SORT_KEYS[self.sort_col][0], reverse=self.sort_reverse)
         else:
-            rows = self._best_first(self.filtered)     # Quick Connect's choice on top
+            rows = self._best_first(self.filtered)     # what Connect tries first on top
         self.visible = rows
+        self.best = min(self.filtered, key=self._best_order(), default=None)
         self.hover_row = None
         for key, heading, _, _ in COLUMNS:
             arrow = ""
@@ -3532,7 +4273,7 @@ class App:
 
     def recheck_openvpn(self) -> bool:
         self.openvpn = find_openvpn(self.settings.get("openvpn_path", ""))
-        self._update_openvpn_banner()
+        self._arrange()
         if not self.openvpn:
             messagebox.showinfo(APP_NAME, "OpenVPN still wasn't found. If you've just "
                                 "installed it somewhere unusual, use “Locate "
@@ -3581,6 +4322,9 @@ class App:
         before counts as GOOD_SERVER_BONUS_MS closer). Then those that didn't answer:
         the ones that worked before first (most recent first), then VPN Gate's own
         quality score."""
+        return sorted(servers, key=self._best_order())
+
+    def _best_order(self):
         rank = {key: i for i, key in enumerate(self._good_keys())}
 
         def order(s: Server) -> tuple:
@@ -3588,14 +4332,14 @@ class App:
             if s.my_ping is None:
                 return (10 ** 6 + (len(rank) if r is None else r), -s.score)
             return (s.my_ping - (0 if r is None else GOOD_SERVER_BONUS_MS), -s.score)
-        return sorted(servers, key=order)
+        return order
 
     # ---- connecting ---------------------------------------------------------
 
     def quick_connect(self) -> None:
         if not self.filtered:
             messagebox.showinfo(APP_NAME, "There are no servers to connect to yet. "
-                                "Press “Refresh list” and try again.",
+                                "Open the Server list, press “Refresh list” and try again.",
                                 parent=self.root)
             return
         self._start(self._best_first(self.filtered))
@@ -3660,7 +4404,7 @@ class App:
                             "Try reinstalling OpenVPN.")
             self._log(f"Couldn't start OpenVPN: {exc}")
             self.openvpn = find_openvpn(self.settings.get("openvpn_path", ""))
-            self._update_openvpn_banner()
+            self._arrange()
             return
         self.attempt_started = time.monotonic()
         known = " \u00b7 worked last time" if self._is_good(server) else ""
@@ -3715,6 +4459,7 @@ class App:
         if self.conn is None or conn_id != self.conn.id:
             return  # from a connection we've already moved on from
         server = self.conn.server
+        country = with_article(server.country)
         if kind == "connected":
             self.candidates = []
             if self.conn.discord_only and self.conn.split is None:
@@ -3722,10 +4467,10 @@ class App:
                 return
             if self.conn.discord_only:
                 self.conn.split.refresh(self.conn.gateway)
-                detail = (f"Only Discord goes through {server.country}. Everything else "
+                detail = (f"Only Discord goes through {country}. Everything else "
                           "uses your normal connection.")
             else:
-                detail = f"Your internet now goes through {server.country}."
+                detail = f"Your internet now goes through {country}."
             if value == "with errors":
                 detail += " OpenVPN reported a setup problem; see the Log."
             self._connected(server, detail)
@@ -3734,7 +4479,7 @@ class App:
             if not worked:
                 self._attempt_failed("Discord-only mode couldn't be set up: " + note, local=True)
                 return
-            detail = (f"Only Discord goes through {server.country}. Everything else uses "
+            detail = (f"Only Discord goes through {country}. Everything else uses "
                       "your normal connection.")
             if note == "dns":
                 detail = "Connected, but a Windows setting couldn't be changed. See the Log."
@@ -3765,7 +4510,7 @@ class App:
                     self._schedule_reconnect("Connection lost")
                 else:
                     self._set_state("error", "Disconnected", "The connection to the server "
-                                    "was lost. Press Quick Connect to connect again.")
+                                    "was lost. Press Connect to try again.")
                     self._check_ip()
 
     def _attempt_failed(self, reason: str, local: bool = False,
@@ -3832,14 +4577,14 @@ class App:
         self.candidates = []
         conn, self.conn = self.conn, None
         if conn is None:
-            self._set_state("idle", "Not connected", "Disconnected.")
+            self._set_state("idle", "Not connected", READY_TEXT)
             return
         self._set_state("stopping", "Disconnecting…", "Closing the connection…")
         session = self.session
 
         def done():
             if session == self.session:
-                self._set_state("idle", "Not connected", "Disconnected.")
+                self._set_state("idle", "Not connected", READY_TEXT)
                 self._check_ip()
         self._stop_in_background(conn, done)
 
@@ -3902,7 +4647,7 @@ class App:
         y = root.winfo_rooty() + (root.winfo_height() - dialog.winfo_reqheight()) // 3
         dialog.geometry(f"+{max(x, 0)}+{max(y, 0)}")
         dialog.deiconify()
-        set_dark_title_bar(dialog, sk.name == "dark")
+        paint_title_bar(dialog, c)
         try:
             dialog.grab_set()         # the main window waits for an answer
         except tk.TclError:
@@ -4040,6 +4785,728 @@ def main() -> None:
     app = App(root)
     root.report_callback_exception = app.report_error
     root.mainloop()
+
+
+# --------------------------------------------------------------------------
+# The map's shapes, a dot for each country, and the flags
+#
+# The coastlines and borders are from Natural Earth (public domain), by way of
+# world-atlas. The flags are small versions of the ones from flag-icons:
+#   Copyright (c) 2013 Panayiotis Lipiridis, MIT License
+#   (https://github.com/lipis/flag-icons/blob/main/LICENSE)
+# tests/test_map.py checks that all of it can be read.
+# --------------------------------------------------------------------------
+
+COUNTRY_SPOTS = """
+AD597,261 AE760,330 AF796,295 AG402,353 AI398,349 AL654,266 AM731,270 AO647,444 AQ849,949 AR392,520
+AS65,451 AT636,239 AU1008,463 AW376,367 AX654,172 AZ740,270 BA647,254 BB408,365 BD871,330 BE607,224
+BF587,368 BG670,260 BH749,323 BI685,416 BJ600,376 BL398,350 BM392,301 BN946,392 BO393,458 BR428,439
+BS351,327 BT872,318 BW666,476 BY679,210 BZ318,352 CA376,187 CD665,415 CF656,386 CG639,409 CH618,242
+CI575,382 CK99,473 CL373,519 CM632,389 CN912,284 CO367,394 CR332,375 CU349,338 CV519,359 CW379,368
+CY694,291 CZ640,228 DE624,222 DJ724,370 DK621,195 DM403,358 DO375,347 DZ601,316 EC350,411 EE672,181
+EG685,321 EH554,329 ER712,358 ES581,270 ET715,379 FI673,145 FJ1142,462 FK411,594 FM1081,385
+FO571,159 FR600,243 GA629,408 GB585,208 GD402,368 GE727,262 GG584,230 GH589,381 GL463,69 GM545,364
+GN559,374 GQ625,401 GR662,273 GS479,607 GT313,357 GU1040,364 GW546,369 GY410,391 HK945,335
+HM820,600 HN325,360 HR643,249 HT368,347 HU652,240 ID945,407 IE567,211 IL701,304 IM578,206 IN838,334
+IO816,429 IQ728,298 IR761,300 IS535,139 IT630,257 JE586,231 JM354,349 JO706,304 JP1018,284
+KE709,404 KG823,265 KH916,366 KI106,400 KM726,442 KN399,352 KP985,270 KR987,285 KW739,311 KY341,345
+KZ800,235 LA913,348 LB703,295 LC404,363 LI622,241 LK842,383 LR564,386 LS680,502 LT666,200 LU611,228
+LV669,192 LY648,319 MA565,310 MC615,255 MD680,240 ME652,260 MF398,349 MG737,467 MH1121,384
+MK659,265 ML581,352 MM890,339 MN911,241 MO943,336 MP1043,359 MR560,342 MS400,354 MT637,287
+MU770,470 MV819,393 MW698,447 MX277,330 MY947,395 MZ702,460 NA646,476 NC1104,474 NE621,351
+NF1111,500 NG617,376 NI330,366 NL610,216 NO630,148 NP852,315 NR1108,408 NU68,466 NZ1119,558
+OM766,341 PA345,380 PE362,434 PF131,462 PG1038,427 PH967,356 PK806,309 PL652,217 PM418,241
+PN196,484 PR387,349 PS701,302 PT568,272 PW1008,383 PY412,480 QA751,325 RO670,246 RS657,254
+RU888,133 RW685,412 SA730,329 SB1087,436 SC764,421 SD685,356 SE643,157 SG913,402 SH575,456
+SI638,245 SK653,233 SL556,380 SM631,255 SN548,361 SO734,391 SR420,393 SS686,383 ST613,405 SV318,363
+SX398,349 SY711,290 SZ690,491 TC371,337 TD650,358 TF807,582 TG595,380 TH904,359 TJ812,277 TL981,433
+TM776,275 TN622,294 TO51,473 TR702,275 TT403,374 TW966,331 TZ700,426 UA689,231 UG692,402 US287,272
+UY419,513 UZ788,264 VA631,263 VC403,365 VE388,384 VG393,348 VI392,350 VN921,354 VU1108,454 WF42,451
+WS60,449 YE739,356 ZA670,500 ZM678,448 ZW685,466
+"""
+
+WORLD_SHAPES = """
+c-l0&cbIJHUEg`$lXK2F*QuPVy1KeL=iA-4Z{M8rojkf4O`ef7b4N28<xxgLVuS)gfEI-D3QGoog^XnkCdurA)?Oal$iQOB1n+v
++JbNyF{8x8Zoqp>*zxVt5{yyKQj`|Jq-><yh&faQNlr^v+uMJKcRbd7{Chxo#yc@1f&s;wk*Ior`(EkMhJ!PKM9zr+twS4;g)x`
+j-7~Xkfnze_)OxQrT<Owk*x7>}!<i<_)0dwo%RWN8SdYjy50CXWn_Q|v9iPqZY)}5{SwSNbG8u>1GAAGR(=+d&$7%x^gjYq*PYZ
++b?=loBDyS>KzjVI!3o14}qw$6V9wA%e($@mmNxAZl)j#nCIp^Ch6<`uwScc-=PJD&P3_;K(FP(8IaZ+#wQ>-eHNm$rJV9|ZCqv
+S;k>zXWEzPr*M0Za#VYKZ3Ng`+|Nu+#f7m+gUfZvCn|U6O>);)ZYMW%hK+9z@U4S+&FRQ$l7XUS9@5{hSbJ$ThF`?B;)GOfO<dJ
+V0Or3{@U;1(7`uB%dHjf_y{Og^<8LBdD6@e=tc93;Dca(uh_Hq;3MhTd44b0CSC*nlk|2t-#ffe%<GFfi7#Dzs<I{>Lyy_-0rpm
+7Hs4;&_PitFn?V0<@Wefkz5(VJ<6bXal-HqcX+2t;><tIKUgz98^)P<JUNlGf(WBR79xS$(jaBL&f&3)^To(Ek6UZCOR%19?OLx
+TEg79TfIl%H@wK?*1Cao{m^Y-S}?y$DxuhARWk};_?``*mC-2G)3K7GvF$Na)v58n^a2iN}uK<mn~R*VkRP4<I;TlMDaz4LRzjb
+xj9e)#xsd9AVJ?yJ+rhTX@P7OyYv$j6W^qn}~6*uqzd<>YSXg8n+V@nGZ1;P1*6F}u}zhk2@426xnNz;_R43&tw8j4znGwR3yhM
+XmD#aBX4m#IFFh2=VoBZ?P!<VpoxJ7u99CVArutZ8@9Ym|uyv_#JG+Iy-#ZW8IV53204T3Makcai<#WXZ@}e_D3uEgx{Pm7MJI1
+r%pYXUgNKc4fxsq55V|t)QXOvLRwE2Js<i6h@KA?o4vPfuc%w_ZE5E9o0YLQnfy4o+U&QdCqE4Kht2l>+u~+xE8pjD<6Fg&x`w_
+R2%iP#o6TgX%#iEyX<=V7`mX@#D*0g`-t0VAj7QB2(R_5*>v?tK50Q;eg6i3F!K|Md$F^qs!?VMgGkz6(0Mu8!n_z=q3um4FLIs
+wtH{11OXq~@)u0N0XbC2q~#66&FR~C=0p3L8(Zct0sxauT*WmZ3Zz5i}d*+||td4b!SH6M9q?M~&WJ@^!O@>t5e4wA>G_rTV(kG
+&2~?mn<RK4|9fs@^!9tSj4KQ(jC5z0P`ilz$m8=h{!-{v){kbfweHKLu8o=q2K1FziOtwY53#(du@$v-RN1;2wArT$$-V4&amdP
+4O7E<IJ+-TlM47hXIs4_G_U2S)jcFrtj>Yl=iV#0ND(mO3w=$a9}K5yxBils_X1h`>mZ5>@&&>`6Jj{s$U1MfU`T@EiQWG_WEbG
+zhgzxim+B0PV3j1HGHG@RBig`Bg@&sTWj^|F>M7|W7qsyZ8%q1wyrUI{AN6AK>vhb<Y^;Wf9%#UUD8+Z-Vd|?2fk9w=dE72Ag;o
+P-mPqPT=v7qfx3lll!|YUy%pvy_(u3pKJGOaf>mxE%72u8b^Gkwlb|xumasK){D0sOjDywW@#gNu&B^vNXVyx2Y)DJd;a_v#Md1
+1a-vi1@_B#OCk$2LSQU5h?I~4wufDX=?3-l_ssx0n&0yI}=ozb4Wj;;&qrN{<vxiT*IcoJ38Zf};p)7^m9q*>JMKJqHaHok%X_3
+j5L;%5N4;jT2s%iU$`31XXG_g_3y4D51I;*7SM%?19W5BewawYlM8w*AQb<WzOBek$u!=Dk&B6<(H~oj)Vb`G@LexJ);Q1N<eh_
+>NY?xWtt%C+;u*A<&M24e=k;7His&SRvQU*{RQhr+*H#y7S4hv5nLOvKnp-j`haNm2GVg@@YNjl!aQBR-xBGK^_ZV_$LX3mF>HB
+Zg^w=i!l5(P~4K&L1|UZP5O&~I;S2$o6359GrCouM;6`Bfzl#(+fQD;)c{A{rvbSsFUNyH>2I4*&7T*Sp>=6Fn1ARs@T=hNTU#@
+HM*K_AUnzxNA3JMa;;cBYfac(#GfVkI4DL3MsP*R8fU#H^bsJNEg?|O0GhysivLUe%JoJcHuRnG53&7YB9^$m6JK$RI?9YPl!hE
+9;4;KcDyt{nLUv<9;MhnHEylTG$xKqQ|K!0wfxT<eJ7p48hwfubiz}}8tft_O5`Vd%G8t|dC?9H8jv}+G)`M_SJSD70R<7e#M()
+bs|K{y)ZbNV8_Zd|*f&&91)IwubDbcDW`o@s5Ct+w!V*myYKEDHKza^1cMP9533baOA<jXwv7)$F}se6+HjEoeUhDjx&wLus+Oy
+0$&eXXZ&Vk+oaZ!w<oK1)pDCda}Q`*1DKi=ZPX(7><~N-bUh0W)ojEZ|t__!ew?F+qBmENBzdcUo#(3>$eE@KV#786KfZvnX)4E
+wJ!kdWk8>0uFG4s9r7*34*_<u9Puk*v+*h*uCjgTq<=B}Ec~P3`u<kX&92`54X`$A&a4gQO`so#E{hw3$M);*0XN$dYy45rK08@
+Kccd?Y$$tP3-9A>S_V<^Vjc78If|Yi2$^@5BW_@EuOjq6m&R3`7Ujx4jb3-MQcF2pudGjgwxge-W)BgDKN-!N>F9+^z?6Q9IVz$
+#?nkmE%7z!2Mxzt>&HqNe=?k`S|v&&2Vn0{gXvmo7})|^SRyJKx(`|`1LWnr=rwWDLly(MmqJl<xODjUa7&rXY5R4J%>DX0}<1N
+yJX{We?vZu_Hf`1bw(3TCH`**^v93bZ6lgLeJmTRC2R6xw|FiPpAx>r~olbat=JH9Cj)!2CBrXg3y2T8g-R_~SrxydCw=$lqkh$
+$4olna(Jbaoy45qZ_+(KOOwG?62g_PG!zp5cZ&5`CH(^`e^&GaUiaOvO}7?SGU*VWBfj~;cbnZ8z-`Ihf`~f*y{W-@mB)1MPDz?
+V6sqMw+^UHdeI%#YIE)~z0O@R7PHZ?b$=F?wq{MM&B@;H@&Ehkr(4X5AP63opa~zO38cwolPd-nfsEa^E9OdXiEXCS&=9@B(3f&
+5bU@X;s&~Um5oDU-aT(kW*5G6QNg@Dk#=$Z?kt5f-F$;-9_Wgi_jG#1q!w?)I0$ZM;I8?s^9?(2Z^Oy+A{C(jBUA2>2w_6@2l*o
+3q_lWL=MoKN91(HKC>zley*KA$($ry^IbMbBwr`K#Y57wg&!*s!Uyn200a41iCEBBuOS`m}RS{OWi;_&Lx$HCJ-1m6c=f@AN|rI
+f3IeBuU$Qo~m9J6?{*;-|smt}Cagxw?MGY?+@1?_fRKiIsxL@%Ms8DB32ge+#?}YSJk@<@0c%!e$m3!EXX3qrCeSsIFCvh^i2$(
+W;!;7CxK1NVM@t^e#Mu?Xa2YJ^je%%h}b@UIW3xr03iNL5lk2!m=NqAwwvx-%wmf|Ao>RUoHXl74Q=<y1IK!4DpeT75L{tkC~t+
+`QY#c_w8)5FiW)>QNv#Yt(vfa#I!5xwp?=ocmz$vKzBmvOfn+oQMx(*f*HlefVpz|n&nqr>GQzrp^L)~SDddPf#6tDfF<(9jCl{
+(NxT!ct-kjrm<+i93DAfQI>-J$1bXl#nCvX-Mfi@70okR?-3qse&?`1q`4IJO_d&Qprsmx{W?byCF_bcQs9f{cHhp^z`7z+9tgo
+xCT(zxGNU<0FD`?2u`i&<`YU~gNImlZ=4i!A`=%h9lnrNlAA8~<o{RP1zA}Dg-4d_61E=@xwMcxJIf%p~hU<1A6zYB~))wKB-O|
+eu8Puy_Ch>XBPRx@JwL=Mp9O}0RnzXLik@0zL~Zm%!C0hAVe!z|R$FBZiVbx$D$zN)S=ImBDG<(C^w;rD{{hzMbyHhJj(CU<I8@
+sS(Oz%vsugEA_yPB!|$BQaX9p*i+0fW?w;*ig)*TDVjQ>xyfs0ngMFcWc+t12%#qA`lEKIz9Xi7_OSn#VfA>Jp!d(q9OSz;2w~F
+3H%mV5a+EN#B`|YE+6~v1@HxNzI6|fIg(4U<tj8g0we!^F@5zelv1JOJNi_u&S@-sM8w%LWHR$$F55QT%bhx1fwvYav<0f7#0NZ
+QPkM=3MJvR#X+=zljoxqqM~tT_WeZ{v+@{Ex&NtQ{#|to^Q|5}bC#a?_hj@ylm6t%aT@!s<j@1X5<(6&NY}T~nMSc!ynFH}IHjr
+9gLxpnMHwSa_$mc@ru6e)iyq<DC(tsM|cDTU)6j(^*z2%sI6E?Ghh8I&Q9MkK?;a*Q3EG))z>}s0h_XTq0^X08$xez;UBxm>zkt
+m8$r3|i85i&^Xa|YAJ60O_s+bV0iVkrY6RT_rrh%0OYGGR&tlq0mO`rzmkUxR9T&M(|O3fDWf8H%Ib1GB+5@B_I8hoDpWCP)sVQ
+0q{+(W1@>`D9R4&73aK1FR5yW>E<P)1upMhBvW{iZm<mCc=`p0dJi!c7lzQTsspg#O;aaC>d~)#6qe{0zVK>@jz_Pd*VfUAGt4v
+zF)_$6VGfJPT67`Wa8GXC1%Cxazm%jOz9yul_yZ0E#1r4MpS5RdpWZ1jR@HwGdYOszEdh}%Yv(nCK!B1mP({fw0AI1sFFL%b>tC
+m44+pX=o%JdWm!Lng6YoWdb?|_C|q-L`h?;LQz)S$)pNCw8v#%kH{dBYm6{P;Zon%|I=~`+!>P}9W~5hSe&6iQjay2*Rx5#K0Lg
+>(aFvdUGeju4%`_2Dh#3)R-7N*KQjxK=(R_P#%XuIg3f1UG!C3ILr6nz3l1woS&iXi@;aHe68q*`fmtw~bWW(L+E%{Ac@hdiOlP
+UK2_+#MokAY|2D6{&rNp3Y(=7Vj11cih<xF-JzkeNeGmE>+3_<h@o@3$-(i?*GQ%n`jRHn7$Djho+vE7vUhm9ib6gj$ONBbg;%0
+`ze{u|4kOq;))9npYe6^H{3%Dz%MVxn(SSdEhSHxO}5uylr70zl^Nt6?05SNWgTxW+nx}%K)z~y|X!S)+)aMz)E#1I$2*5Zj#4~
+cLTj*N7jtW$gVeL+K;`nvcx6O&|E{i6DUAD!P2VZHTt2}arG&!ir!8GXvpkW9ywVxhHbCQR2<E62*IKP&r8hrlRv}awdb*c05+H
+@YH0`)u5DUs!Zv;#{|<1@Dxy_zthH#^ftZjHGIfBuKp%y<Y3C|lbW^9L<-}4~{8QvyUyxGG?ujP1$|xB*`nM=W6Jacozux%*&FW
+#D(i%S`KE}XFR14gdVj_2er6abIS7X1YZ$EFvQ{RZ02E<dOfmHGSjSmptpxP@ttu7g<RWcK)UiV<yU|sVHoMIP<kaL&jCvmklYb
+B}$>kCjxnRJg%RBwKgawe2o>&pDfW?%L2OpMHEc}30K5(I<_7QkoqihfLt==YLuu$rKuvP=5(pMhsuFynA|9p~RfKa53A6DW-<D
+ht`t;3M#NkqIQw9o@FY7%v4O#Fkxmcj6ccQL{`VjYJJ>V?i4LNl?nMg7v33`6cStU{ZxB;E=z~ejfu(C0BX;pS3<3QZ|i}`kMgD
+<tk3mVHKl0rKJ$ewNFfbw$<3+tG3t5$SAB%PJ7c5VWR)pQ3E2zeLjq9y6MUdTZaB466kfAk+G5FTV`LiHj~b5km+^22_h_0hKyI
+v1|i_K_<G~`;@V<%wD*TB-%@=(2RV~le%H<DF>_|SGhkylCer)sO#C`p;Z6^a9dpJ+Ru(aFowP)O5DmrIacPF`i-GCHQfY~J%y;
+tQr}M7~cWQ2lQS5-2_m(Z)6CYtSB;iT~h^T%3n3&yXo}B3X8uf2?F|T?bYf1#9Gg|l@T4q}~b&izKF;@zzyl~P9)QrrKs6>e2+L
+M3A{x_5kg6ac*0V+QPcp!Va_Byy7OQnO8G8r?pqdTs)TlpLUx$^VRtNuTLLcH|}pp;WA;$N_V9_qTQA1w|_>WPt*3k~<ND}kDj8
+Hl*8I&+Q5wbF$XdP-MIdk>t4UIkKlmWRK=e@B3-LV#50O1Q5EuJL$KLkc#w2TBT=bSv<w5IQ1Lw&Vq$Pm%4$9{vx^uymmke-s>^
+2&>4y0R4!w%4taT4MlT)h52Xmwqyu;q-J!byiL!N5-clY0A7(JzbtlnI%KH61Rj6-*(+>~kKKbyXS#ya56TgcU{$ixxNRDtuuJ%
+-_bx9xk8jnmg>lTKAf@-hBD^E|s;H(&L0>2ylt)Yq-x|CQdh^AlSxj{Bxyn&eP_Y-6Wa5)Sa39m~Z1l^(-OsMW85`-2uf^0)0Iz
+_SUCKft+$)<1Nra1Ql1G)y!A50BfAq7!FJ*8BYzHail6nQ%zym%Q?6_X8)R0yE;Zw-X{~@1PD9W?Ck-i2l^psV+dOZ3p$lnBPa4
+&)&nkZ}E9%P4#dihUb`1_#u4zj!xF4p`&*6<R`Q})XM$(16$b^qlomkx#4a1#~1#q`vc{357vIVVCYlN#YG;KdJsCo=WJpjE+_p
+7n}{&NyP5J)2`BcFx+i8c9L+5V!p`z?EwR>O*`|N?>K>IOcIX`$p9{d;X)q*kT^)pB5_Q$+FyK;uyRMHYP$qy$a-u;|UWWr7z~U
+ANp0eJysH8V`(xW{;YIqDB(P7vU2s~KuGSZTXrs=c1&SGjZ4rv!-R_Y*2m*H^-)j=h11xUL;KV<HKbE?b9Fa|W7btwKVCdlYvl7
+6I`0B_DR4sGjoq+Vonu4Y4A~sYg>ypf?0Z3$s|U)XOsu(vi0LKNloXntdiMK(_Mtd0T5Q7%UDK9ZMXH9ZOFzwqWmD94Yi8{3nh#
+=maz!&eIiQE|M45oBgdeGOdi!NC=ZVJ_0=jfeq^}_h<xc%fZL*pgmA)Cx2`w$f7t6R(1P#j_+x475gK*NyFAShqT<xeK8H1E4GZ
+5NA>?arQK&#@ZTvd0WWx2>p#4q2a;;3e+9vh$+fyV@}LA3p{Tu9%F@C+z~#hw?ZT)+*h|3hwavn@@T4Z99$>jQLN-|mDBIxNS*h
+%sTG=#aS1`P3pj;=_t-#7a+y!9qPP<=x{8C}l6KZo)iXW4;Eca*&h^%!X)hE}vgL1D=R;^}@Cux_c#$miGFyV8P{0{epQ8esHip
+w@AloQ8u9eym41+UA&VlL<Mvt-IZG0W^-FuQ2fATbjyt79kj~!-H3KniicaooHXh$%pP4@PFBa;#|Hr~EpI&fz-WgrkuR(lpkQL
+d@A}FatD&Z3tUV~ClU{btbK^NYE>jt+%7^a#2v=4!4)%;NGE1k1E&fvgYFazaGdE8@CPm&&tgM(Y#@;EP=d4nxmDZMc6STuW1bm
+%(3{J`c=ycu(_$jr-A487$$Mau?krS25PlB6S;8nCLRe#IB0a1Uctwr2B?X5DX@3Wa-=eu?gDt0sUfRd0^BoiE?iUmSDkhH24Xi
+=rK#3)OC35@&6a5z)%2a(T$@kY>eE(Q;r$cEYqJxyGXt-uj>pHQ6UT3fTY@rhx3#sp}4=Y7E0YCBcR;i`3^UZ2*lPEIpjEh8fOr
+nI4-r5_-6s3svOoZ(f2jI)evgUVnlLz8mB@zkgXiLwH1l#@U3H7u&Ooqh(|%)|<e(<e?w8|cN%vrqe5HCjars%FI1#!4rXD`=%m
+@{TB_o;k^@ass`uecHbNYNQ2CCIDs76CKldaAR}QVpy(yKgt?XKqLm$zMs;#VbmYq_W(SS1JlqcM4`tP9pM2si-ttSF&v?uQPVE
+{n)$Z^aJN(5=yMC7fd4tn$*fH0ppZ6&!Z7DuUpIaEXpUE_zLS^sy*f@QA95+aS|#6Bma^Nu&3MxN5zhXAdmrr7ex;1?jw0on$^K
+LFgD4I6B5INWxYPMp=o_d;MMsfa;XedQIz2o_t9**4yv+2lRBO$A>4s1SB6hA5Hj89hW(fShaQ6gJ6A<xVVIM^oi*U`fMv@^JiB
+oL9jC>1eN=o6_UD+w>*SLjPS8e+!B%kQ@(!4lTyUV9^>Zg+H;f_>aJ4+;R(z#4Ew;U%L(rZKsABNGdC<}-0*Veu2F=<jE+8zOAM
+W$BqEhr%zVN6(N(<MjFC1g__g)O;^gfhmr<968-!6~GNl7AcgszKt0$B>=(SMSZ4*146C2qB-!%W=0kS5DnB;#<p3n&}Vt3MkVl
+l1P?UT|*)?S$t3a$&gPP^<1bS16CCaGS*$Prq{yNy)vYi!cao51dj+WVVuhx$>D|>6=-#?87Tpk)&2wVZ+z%2d{=cs%V&JBi{6>
+PANk8PF(=f5@L2DnSSj%`u#_Z+zTYfo>55uT@s?1OoDiC3NEgJaRCs<?M$H5ZB+L49kp6wXdOH~2gfHhC=i%YS;GOZyK%e~{fN1
+m7>fv1R4KROZ?eP3J0Q(-wgQCGPn_V7EJL+G;zXsj~uH?_Ew~kvUjz30pcBV7rruZ@Bc~@RI!=2mdRmRFi<N@}R*uR5!c8Z;CV>
+1;t*`LCKTWH+CYz@E6slQ8o8r=C1*oD_4>?<JKZPFLd9S>LP=6@l70Qw&E*5e}bSunzPw>Ejy$*;i=8y^9+mx=!jT9fyK%`?xQ6
+Sw{uXdUaB@-20@77a-HhIi>Ff&aqcF&vxSIr%+cZY2DllP4PM@}jf7#ZBAxS^AfeUx)L&es}*V*-*cMoxjr9`81e>!xzVx_hA5?
+w0C;l@D=)X1X_O?>{@GYJ)y6~&(+@2eypUC?fe~VXE4~E)t-6U{TBHqXddlu6K{YMi)}8NKKBCDzoQNxn?F6DU(oo!4*mwlu^P1
+9z|?NKM4$PL^(Opyck|TT$;PPoF<`GGKM5LE&mFCYp8@>ir*<!FVv8r(a3u83Yp0VjdAarbAa+((k~%+oOU&(AoA|PEHF=2L0M_
+`)={|hAT6-#9c^9}n2<49u-$%X9O0~kT%^LN1HmLb#>ks{Zk22k^G8U~W-JJOPoYN~Q@7X)|z&(H*#36I>HK1O5qCGmnLQg1W6U
+i$2Z-a*mzr!PJW+sNB)NzV}tG>?u4R`|yB+uyx1&QY3Z=&A;wh)u5TWxe>%fPDYUy?rob60As3gl%{W*Ah4S~~6iNAPV}s-n_B^
+w}0!TkiR4&7zM-f>pN&js1Q0n;Z;CjD;W`L+N>u$7B_t8bUU369%{i!~xBd2ri%$g<%lDu@CZp1YQk5yl3~g2V2+pTwXPH8y^9q
+gY^Mhn=I6K<=v&jBwolPdMy@D-2<!F@kbXmxw=5^Ej-y<H#^ko=Gy8x_cb8Yw86n>r8^Fr3s}JwVQ+gxom<$`wo&Xv!#HSx=fej
+IRDU<<pPo$6FM#>CuG+oz)h~nk<|P;UAXt55;hb=*b7pWceH;2Iut{(0tDES0vK^P_dHvj)+)ud0_APEO+1ns19k4xNr{{)GN{7
+hZZP7fZZ*EGLicXx?7R^C=gpWvKS3DJ8+TF`7_oVeQNa}}`xtTpfrosMnYyP%&Uifhk8>id>T{x|Dagi_1k<cme#Ri|wZTCBmgw
+6ci^7C_#EAy+pM(;omZFM_mRUf^yHGkZlEuZ8cl6IgzULDQitsCR@8gqE{&TN-xq|KgqD2|rXBdT`-9)$L^^;oUz4tp5}CTGUS;
+UP)t{kVTW=@o<srDCkYh{2199MJ}pu-!60Y%@H&rUnp1a59flt)znp6c7YDW@*S2Y^R4HVztyupR(CnM8zsP&!ebLE(VRh9Ha(p
+>6kjq9oHx+jxNNGUO=X~ip(>yfEyTLNKE&9shf=RDs74C+7vJ>j~nB4EJGEN6w6dZ6Qn{&bOI8uPL@!NR{3VFZ8|n(Lpf}ds?;H
+JWE-<-pSS5EE@)r12fV5`gdACyLXGv%Iw{25fN8)!#<IXJy*DIjWtrh92qI|+@Pvtyhzz5MP4N^=$s&ysD#;Q&Kv5Fts0oP}j@d
+X5XhbJTNThjICRrXq0gK9%jH$pxSx6^vL`T_@+IW&=?S%!vsxXeQtc|FQPsxIf0@Q_dQWRyr+<v5DkU&>m!-r6&z~?j5kWrSUWQ
+g@}QHN~JmkS-C6HWrzf`S>cAf_o4y0F-Q2biy?xXZ!Z0$2c5Q8WuQH_5^V1K*D!TZLM+c^an*Fk%Ptphl`PU|si&O~P?jh+?U<P
+97}EN51J3_B?mZ-UYkG;#|(xU|F=UC`VSfwi(PP4G!XR^qTa9pc0$?bz-ifGhrXv*AsKdPa4$`Q6qg~j&Y-Ke5=}uY-28nwR{+7
+jD<I?2=)TtFAlJpZv(%5xD#LJhZvnx9kQI3U9xRRGQM0+QjL$BdZmV~GkF`zQf|~4bVO-&QVY)2eI@0O;*N$?fuS~i;y{7N&Ui9
+w3SGW!bg`F#x-}T@lxQNqZDiUX0FlI<2`KTZ_?%hiX2^yL{Oj>m{Va2qZ(|$&8u?K8p8#^2+Ua_Ta=m|coCR8y7OE@Vi_M#gAtY
+Iegra7&#i$7Ej8P=r(`b&U%LM7E0ixJctYCtS0E3lGq!>#K?J@Q8imGA>9ObYa11QO0v{FtAOTidzx*U#?226MuDFI4R5C+pAh{
+Xtpp(vaH497^6gaMADP?2I8PQWk<5^#aTSgMjRl2XDiPLL#u5Q2aptOrS$Qif`dvWNg^l%<TvmQdjww4xel!X;F*gy6AJF*wdb`
+hsE%JtJT&5kokZgCxm7w9>kV-Kr5)4T>Qni*qcdVj-TVS%_rSr8=x7ngBZjVUjLdlg+dsSrWxn5~5R)r`6CEdu|VQO*rpCq^1%O
+7X(3K861>h-lU4*9OrRP0GFL1Yp{`3J#PAp(kHwi(g;j&5J_la421>lS>-guX-YQ4`c^^@!C2_4OYGZ;%fb>D;oPR}uCo#`lcpG
+S^;i;|jhr>SJBx_5=@ithpzd({OIz02HntBY&h6{3g5d^vwK=U0ReICG$7($us>E2oJ_<N%X+B!r*i2i^^<mL<nPR`i)h2mFH0`
+ci^-r1vH>z};L3@!hll37hr2)BNkH@YcIC0SCVyWHDJqQ`oNsuh5)n;TsldLXJi>W*=h*&QADVax9-%;|q2M<lou2>uVmZP+1Yw
+O*|r!|OJco3-^o3@js=6J2@Zk<7vm*};@Mn|}^(xCTF?1kyN?%3!5K41u#BNP}T2~g@NyzebCgeEfizfv#pkVON`JouaBZx>#>|
+Af)rBacNt2h^RjFOkr2?&M#A+pS>k<G@{yqgL%5?Ni6rjSFk*c<&4W4PF5+fp<<m48k4jGKD>GscU=z_|m(;owZMb<IUpgxfy?P
+<DvLo@mtuGeCSosI<d2M^>;w!cfjl5wtZ_8QLk=Oi#NUqz75`f%lay)H+~cRari@Q{p@!XXu9sKe-;d$U?;x?DqjZh`{9L;fqnA
+C`lY+<m%&h8{ycb$o!=D}HrzF6@d;@6`kK{PFP5*VFP?QPlj&LU!STU8fUlFUfEV8l9{mt#4Wa&E?KSYwnFwF;x7_MBbZG4!Kc^
+nGzXmq&trIt)_BgnG`rW|TAs$$JOuiV^d!GcmU3Ee~HtsoUU7a?O>*{_B+$v69Z4TRdH7jf5%_`4Ke-+GjpcAivryk&51>`g0Wa
+Z?$%kpg8VtyY?AG?fS{swsNAAz^4H(v#}M_<Q(jJzcr@}ph)(Ch6KOWFs3dlNlwyaJ}eL&Wv=`P<fHMLvIrpWD0!H8z=pxmMU&r
+ME@-4fy>CJTsXm<Wtx1)<eWl=co^Y?;+#f#!H}?+|3_sy&Jq^>(o~P@#u|qXXWuz>wEb6rD$;N>4nBZ>s{dd@{{Kd{OzX?Na4)s
+_k&q?|EVPr+Z?Q~k5oUrD;><d7tU^88!VIgtDyeSY+8=u4}-Tt@dtoht%Rp9fjgW~Ds}leZlctWt=w#eQU7e6$hubJy!?wGc%XX
+1sFa1?xc?}a_~+Q?FiZ~eG0rUMTP-Ee)324u0VEGt@$p^h;AnScF+N&4BALUv!=-Z{0tZ#~Ux0q6`^Y%|KaGD4q?Hx6Hpb7(kEA
+p?uqD?Y6>}**N{KYBr~8)EZ!fTqUYRUJ2;=14b(lZ*4laNR)l*?smqzp-B)@`soBcMHZ98XPCjJuHJ<*W%IW8C&PMsd^l6X5BP6
+bMnD`mW`fs<BKzM3B^$OU3}XTXhMZnu6oz&nq}ynl@k7es7enQBq5tw1MLgA39o75V!9FM`vp4W>A0om^eXD`mhNSo7op|D*bs;
+btNdt7<QVc>^jnd>7MvOH*pi!E=7S=9uW(dqHT0qF^_4UFzw=T+HEx*ix1aIAGW*M@^PJB#qj_5EcIzUXV38P3ab}TnV3f?3dj?
+f;En5(ne^J^K$jbR{R!mMne=;5x_o`$bSic1xP(yroxiMv5kNX=5hLWk~gprhWR0hDC}Va_B0K`a+}Ec>N!PVBOaC;P{_as{|kH
+y;|*NHY=Krx#-wtL#cF5)w`5gqVHeg#$fpr8g>xNa13ZEwWCIU9g$qj5V>}0LassnNNR-NTLF8_J3;Px@Pyr!m1;sdtlv0iWLO>
+X(hZwXapi+y>QJFC`Nbv|-@X-c|Q#s`GETB~zK%x$ts-%hsLIK$*$uevPIWVHhe~bW|CHV*zNQZDFoKX?}4g4zz&q0cd(J;s>sO
+<i{GvBPKeo(}myJl-%HE;c2=<8tZav^Wdt@?H*P8v~4%elR{JXlw?MiaF>AucHk@vy||bF-%Zt@i(W7>818rKsyfXVMw2xtAXyu
+8nsQ`pDhkIrR@@h?bxDG|c<}JQBVK?3}or{RUW>oO&P7|GWJ$<ins&>~A5%SHP#i$?fgl`4{(Y+}ZgAV87~q47u>n;lj)17e4~H
+JN);8M82>+dhE*Cemr&dd!OLn&v^WsK;c%-SFzK*2%NuBuBJWxS-_os{DCimm%$f7cIx;ICq5Oe{v5dTNpR&;;HzNkD`5ZgfPNS
+Fw({lr=ixIiF4imO^`##JwL8>a3jHPiD%h*DJKI}}Qfq7Dod;UduB~vw>huzv&gs~@Koiz>_55s2xVEEmM_aqnP<zVyI?$i1jp6
+EncJ8S&x6d6fJ_@F!ckb<XD{p^i`od3v+QMVzK8<c1<7S<Y1F4)2Z-Rdez7GC1IH1i@M-HnaeDe~#nH?Zkv}cb!D)hbtz5`YY4+
+?^n9-&K!rgJ*nv3QD=<bc&g;9{goyKZBbEuc*)Zn71#j$;vB*OpQ$8X647awwn}jH7smB@l*<5XvD8VNFi_p=^7Uk=L!Ls*hV<(
+M1j4t`#)w=JH&<VTLdnZpd2P^^MvfR_Fau+<+Q^$ojraw77<aCkvJB=IUB+qcO%kvz+GkhTSKHIS1u3R$CDaa-~)2G3lx2TcKam
+uVCk@@i?s1W-Te;qr|Baie>fdS`{KIbqJZOJ`JZKthVTe>-xB9v#9T@F&bhfDx$v3t2H1;a66e~nB_!7MRM?@L_dWvx_!c@95fJ
+1XA?8QLx=aj^rn`ydSH)J2k{tjiE3w4T=B4|Uh<nmSejP{s4n;lL(m+iAebCMQx+~Pe=8j>W??smOoOe<2Fm61D%?;y&?yVma$c
+<SQmpXJrnaH<1<mP}9ql!@qAvkxiRx~J5w^6XE1WWECLEVls^{tB&<1%~=rdzNTPx!~-F2r@x84?lesatqJxS3WK${33U$A*nj!
+jrcR9xnHTqb#>!aF?1i*U$<v`zw;FNjSzPSPZdcnL=l6Ql8(p1W#_`*hrsafr2AiY%oDLh*!+rwFb=fsEJ;>j8y_R713|sKm#Fr
+%WKW_2Xte)ld%cbdRpW49xHhO0Y%=%Msu_*daJ7<Ft~D43a`LOydMZu}Yrhs!^g*Q5Q+zz?*8CMM(k5a1O^P)$s`fA_G{$4M1=v
+RpVTS&Z@}?1XmaQx%`ami+*E)qTzJDL(<}aqVbWu*oysmzGK_#oy|RyXGNepY_5~KuG&zG8DR~<L}a3Y=$MU}k_^E-;zKqgGovy
+lEmwD|qse-=*y%O%;XGA-Vx)4q1Y@b7QehcD7GXD(VV?709++aN_e7f1p#k224@g@`OD+v>HpX)b9pws(q-Gh#V37o1K$KQW=!#
+mAr@p45CXXU6S705+tmlf$`A%{ET4wjnGLOh*Pq9PBBNe1;)@e`IU`-Ps%>g7PK#@=pDbNgt)8~?^QlW-SMLG#BVV<H{b!$dNl`
+c|20=y}g79%!U%?(5i&k%=`tQku2igCj7aEcI^tlIB(gNoOO1Xf@ZI-v-8jAv405R}GX5Z9FzL}DwT^y?%Ejzd+vLLc*;QoMD}f
+FdG*CgjObgStjDt6EXOAc<l*goGuUrzp(*6rm9eM_Bi>6$h0fV7j=bR18TiF`g}3h_~=I*2gT|;;b@DwPj9pfFx#aBvQNwd2$ph
+{@6BJSdp1rt<7x7UEB*RJtsBdnV6-JZ?}*EuS2b1#DqpmIYk{|Hr+A?kjlr%$Vy2N)(n^}GrceJ*dQncZbG~()AOp16y&O__gd_
+_IdV<Tw3xc+rB+O=vSJz7dAf(Q>MH1n+jcIgLIaCQ-eskN&ta3}6$J1OT_**(ZP$?|Yblm$czBhI;vKRQ4FO|EWC=sCGfN_~8+f
+DH9?-j2$c5^has-`eZQJuy4WCa)hiQ6-MM%ohWNcNdDOF4zXV(Klovq-3*@mkw+Azf)LfJ!ht*|&c7-}@rGC1Lwgg8xF%Cqu@4W
+7feBg>aMVvgGll@ceYrdCoRfEW*0*i?*DgLNP)qIfnpeTjE{Q-;!}Acg@hj{>M-DP5vkUqU3J%)OR|cxWBh2#UfuMdO-=V>Oj(m
+&Qsh8XhJ1r3?(7s8AIXPBB%CTd6%a8Wa#KawP=SVw|N+%d0a=EjE!@L#>g5LS=K%Othg8WejCBD?ut=y&h%4nn6@FgLFa#Z{}B}
+EgdW1qS;vD5#5WGk(xSXFiiNQHG|v0(-qUeB!x?wlp<P$g_CV0(=f(BtEvH8bO|w(0W`R+IGf!Cb`=`21#$@675aUke=I3o6B#Z
+`N2+kT6F)H(myQBkt39=z)KFR~5L%9_OaR(S8=NN%-f3X6QCOfQ__*z|Oe|2*GFyY=o(lYd;2NXYv}5C-vgmYpRPDfQw(c-H@QO
+L<1o>tG#J5Xq5Fx`wXOSC;128x2x6hNO(-XQgZU^jb<FdZg+PM2dY+&8B@#(mIL~ie2xOye|7)ZBUbM?pjy7U>~oSG8O<^&Z^R&
+OV-fM|OC@fCfoE#2n+6KHIdS>)PNm%ecSxz(eauY;chk1rjPdoNtT&v~CIe=kNCdflTluY>rXfFA+*B6@1PdOZ9dxSWVb7vMSc+
+2uHQ@uAlZ>(6c%PH_5(r&@Tc;h(PVnET1e_kxDII}@SJqOs?&$M4L(0^XM5?W09LZeBsQ$MZ*X=ljR)_D4Wtz46r&#Nv(a7VxH=
+xMIBxv@g96gdYcaa1S)-OU;*n-xD8Xz6Iuvv<p|i3g%R`ISTk$ZRYIg=Z6flUwjxWy>RX!<|!MoFDah}16O;?(b9v&g$wmp0rE@
+WO!PGQs8P8(_uM>o?fN}niQ{`fDq43Ry8!bSJC~old}?=P?rzLJ-0Hsp(7ShvJ?6pj{LA3MWVC2+HyV-sgx)-GJ_mgE@V9{tzXB
+fi51_*f=EL6l;)@3hoj1Y3=BetnPFg?GlaGSctzSVNu3ftap8Pg&ZrQ~G_V8kD)jNk=a_@Yg`9;-inXo8VapFE_@lYtXT72qnvU
+?KFQFU@9)7W~1u)~(vP?AbH)J3ev)e(Vp2yJ3$Ge-bMhlKkzrooaMM7@hvrE%Egjar*+Z#Pzv*62X}eex^F77kHUhPG_AKvEpgE
++PLWjHFOYifmjgCkVk9E)f55{4JD-y)#<FYGRo`EUNPFqW=x93Q*lNMuH2os%A3&@}DB#1cU+Fs)!yJ+u?ne<Zzx)#hj}-GErj-
+8`rS~7jZ=v(M#{P7&-9jq{W~b&u|PT(@duZ%QDx{Ec;Ku(*_F?4iKJ?0>#TZ5U=uc83)PYM}bBdz8FG4)%1V|n%aYGK*V_$>qs)
+^3!)e4j`(%JTIov5jMBi5>@Hczzsvs!zy=y$WsM54r5}%7Gw!@s<ZVUPbA~ix2viD_J%C-IA$1K~OgVGnafxUInxJYRa|uqZUic
+yUWjK`!ims~E0u@(mPnK#<9@!NYvTaxo*_w!`5lowz=(O?{WzIDwxD=zUb__bw9wCi&#Y=!8Ok~Lj;3`I}7@SeXs(5q#FOavmYH
+KurirBBEx>UHb43n|w=BVj&i{M}gRjW&tvLY2D%hu{ut}12qz^Z0We~4Hiyhk@W=RQWhgeZ^@=>c9bcUYyC<>Def4>}3SRyqmYr
+cS_h63ZJ6+qfhkx`JtLU2QEBVq+c(EnX4KYFlMETuB_X9r5TqyzSu{$2aM3!BtA@0aldc#`o}Vfecgd^9rFgLEK(|3spr)`3g!a
+mrOa_r5D|?I#%j%A8AtJ-ynD>hDb{y>>YjugCy|;;v=knUUVSYu>mi*KMT+I6qIT(F%U5sm-xP3;iJ4tV;C;5KMEL`M|cHZNm|s
+UUv$3>yIv892BGP=oxq-`$ttU}F}cW_m`U)GM~GyO=o||g^>+d9j<TyQSJ=9_5^)aFmg-1GXF3H*W(5rxiwKam=#ha5TuP?+zaf
+8K2+bB*Vp@6(1r_l-_Gj0ZvwML2N8r)Q8{n4!cA|0pIrektrHjYdrAz*cgYho^L-@V$ZG|9O8;io`I^HPuzo=oy*$I5x*+<{f%9
+M&u`L6+Rs2=uS2U}L~XlEB1lt(y6P5tWk;UR>rnEe65UlzynySW~VsYf5|$ko;T=H?H<pTMzy>#To_*wHHk#=Zazn#<6#)FXYXH
+gnIS8|#6F)K9Y$cLMhs!HvK)G`1f|N~I&&S<g$WH>3fpKXOgAavoQmRFN!}O9KgZ?8y8b@S7Y`vk=Tz?eg#gZbnx`33Xjm)cy!8
+fH_{yt4bAd&<N<?rgBQ^XA#FTE}!eNs*1QR@WsuTms|;Rd_dEXE%_Eo@O{&QDkYDjLW8ss(jXz!z6ZX5{{<jr{&3(I{dune)x=a
+D(P!cdZfv_I=^y#5+eF#85r!id06ix;dZ1(ceYU^IRRYH{>ML56_e4A|dyVLVdZkNo{0!17KF17=>eXrm*=Y)<gfj}HWX4E}A%x
+k26t7Mx#wueA>c1oJ!Dh)X7|)@aqy<!lBREfgk5D1gijho?*gqi8C>l)ox++pI|3pZOFr8_RBnc$OKHd`{xlm1lPU^g7mLShdu!
+m6utkAE4!vvB7pQT~;@4%k|vc_Q)jB%hsx`#05y8@|ZKMy-xWCTu>VUiBp^1-rge--%+_RmpEqq(Ih0&V9!`b^OTeZS69p=4I!l
+BcKyk6<S(?OrzI1Vm6jvlu9{36cW}Ud1A7LPT(&B#@vPSk<W$hHeUdQ!FXhG3uB=NvKD2q=f})h8B8KNT!x6I>O_*;$tMmVlF%o
+Y=gJl(gfnVUXq|xCN`bLE3UyRCIxXi4l@ld*KI$9LzHpMip~*??)j39*C=2ll8wczt=4!R^F^0aQJOMM&XrUN##PRiY?LqDTr}m
+>=b<ukiY+;oXoog%hp%7;EFeyq7Rs2xI-~^)vc#Kc$l|ar+o%g<xd<guHC4=H8@SEmYy&B6d*rTn2-c6~d6iLhmLTWn2Stl-Kt7
+1|4(Jg!H-JN`rVSEbDOrr`DIwFq8nEi9W4LK+wr5uykHRC1t+zIu`(6=bRGadwatMkZQ#WdL+K%u@b&z_c7pPJvGoWDMHSq_)M4
+>$ZaWd+5FJ(3%Xp}z`lA#4_sYZ4|MX5rRVP!+5S_a{;5ZO_>3RiWJ?D#*)ypDJvm|%5h0(l|c(N{GeMGqw%8A(#q8GV=hJ<tS!F
++>Q<?JsVGOl;K>KhnFZgeR$|k7A2=Ay@K)p5>}x2G?z-;cWjs>i?ec70a!H@yYRtp9c3i+3I)0_Ncye|FNhxfc`h~?ytMwl!FR%
+T~i`fP_j90P6{<zKoR*%0MgjWoM2xrf8s2z1AHm&(vy^dB&t+2L2G8lSCr@a5zb%~2T>G|s8Wb1!C;8;bKrJe72ugtq1#56i4cJ
+yN`L_VzoDVt-%<aVk)VXh1kR!=ULXZV78#|)8&$!OI8X2#%aSDRGz6LN0q`$_4U~C?Wk15)!zozu2@FFa+=ZZv5aeqm9?0beNfd
+}P$f)5o#zG?fZ~+mv1TYpM>7N5o4VmX5dF~~EDi}r~8V)d_%qHCZ2OMYyp-@WaOr_R%KM(=VkPt9*KyxCEVzvTP<)<+?Ajz_&?=
+Oy#gb0go|8^OwLzcyOl&1On-xbHN16%<ViBTA&$%uRRT^OozEG(;titDDUkbz%cP)2<*AQJcflNF&UnkMTG%FM;dw2$O^(Bom-=
+061gOHg;XvZoo1g1Zje`Ei&uM403l569RafqxN2T|{L_R)qLv`PboqWNe8SWGv-;8^%qRMpaCOX%=PWWz5CnhKi-Ii^wEpQ!*0M
+G0(%SWy&ls@;&@#z#kDd!#ZMF@s!MMUFg{h>TXKNFMJ3N$6A$@2uZfk<FrscLB8WNng{w2^mT9!w(8t7l+uKz0WLYni98ZZX0&J
+WWvr@mn5C7mT(g*cl_QR`E9}JAxEUDd6{zn{pdrU-H~lFxl>1>nPB?{@z{Qazk1>viprXCXx`kSwgGttepbO_}<U-NYNwa&Z$Ip
+=k(WsK$@;Z~UL(te6jYlg7Gz3`>L-Q1i6e9oMF(5RpCO9n`Eyz`t<u|~)*~~{u!7#K(LORFCx%_GHc|OE?4H@+EB6JJQ<wN<G!N
+*0S;guyKOg-fx()Anum3!sC;Q{1Hlth-=Qjjhs1e`|qDRhhT7RwW*5RW&=3KLiYrjXuM@c(yk<uQ_6<^A2Ss$Lzh?z^h*YkGQm?
+rYaOyX*BHUbCzZ;b0&v#9RU=Bm$8;24uhl3kM7$A{c^XIYc-jB*F;<a$o}nBBF#Ge;}cNQG$?&ln8PloUi@I^wd;!y?WpGzVCNb
+SC4-TGmK3SmnC@V(CM0CxGQ(pSeJ)vc*e-1H89&b>eCrQr4dtd+qhXne%Zx#T-M>bEm7P!G`D@09&{&C$OY*jl)M9@kk>J^Q6(*
+b!jhu)<wX0gwi<&^5UPq1wVb1n#RCVMQz~21#*PKTf8x4oAou(r<jw$rkcJ{ow6HU0CE7Dkok>Q7)HpG<s+f%%coSo$GzFk}!nY
+Fe=tQ^~4Se0N*4>}Kmd{x)sANJDm2^JuentKQ7k-rL%Qqip7c|w=2}rvPY1Lp1nP&)c6(EG~{20dMLA)+hWnKL%j8xFrAE0w&a|
+;D3u_BTv)A0-sQs)q5?~=g29|wLWGF73>?YPaTGk_*$jnPElpRtY*k|d{8DAIS{h#leK+z77ToTM7r(nbd7zM#Yp-cEjm0k$IeQ
+6vm&B@`+Uav1TYL!dMre~6Uj0Mv0ePl}yKNnjea#yuCrA~V#}7}<TvH@-x#U|8k9CEv$(*67SYy#qdn5Z_YvXlKnh&-~~#am-w-
+Lq>;*bVDoUj?H^xa6gdJ22#<wGIoTCq&q~8<ZOhH=MawrHWANqLRc$PnW%IfE2c`BSP6-+Z;=lZ+hbmmC+X<aSKPphOuN${LsrD
+?!~xoo7H(n|O`M62xb`y^vEwJ%llTGL`3!y^MrU6*UCNmklt(F<Ry+$&Oe0mwKaKnTIC_};z$R0{aTtakb(9tJlzEV2fmlo>lM#
+2uX2^VtTFKwX*20`OXr$fAzXA&zI<a6CanDZBzhM#rjO-`V@C~HA6DLf|jM=|~f9M=q`>n5krVVrV%lNG>=^rYTmaEU9(x~@EYW
+hw~Q+rMMe2n^G&O9ie8FH8Zg;kgQ67WviwxWdA4>*t#6ukkPUVsJ-%oA(7F(cuoU=mGGEck`4`FD{~B`E9k1_hrD1VZ-ec_2WN=
+oUBK;X8nWjvaFp^k=A(Dcyn9#gQ)j#NMk6-dJD7pJD^C@H)LB5Fe&L@EwLUG_Z-fyCxo2LobKIt5KQc=r~X96oui2zblj_8z-U*
+qjx{OC4LCM`V;tGnCuIZs_BK|Df*l()@&?{Ez&htQHotCZF#*xc5PplW%LC838hU8RcBTyk!G2tBzBB<;x}xkrk*1GH2!0W7peA
+wZXz;T<Tj)re03dTZ``HpO>1w;L#v&9g#5Jyv}Dj=JaRf5px+$ik<849CtaO~Au1aW#Y<-($T!oG-8fbJ5l3&a!d$R|H*63l&4g
+q@lbDkt=^4NJ--f1_2s+N5#?Rq=OIditBC4~31woc*k_i_grNy=M^eWYymPQRL3_)JQ(c|*7gXoo~_itOKuh}@Y-JTKqm+Mgvp<
+2kh?+KkN>*)IT@NJLdVB*a;ar+wf5N`IoH;-?Q4|?Q#^(gndTJ<=Ki)>B+fmi<ps7wx(Ib=@C;^^!@Ky1zG0pU#0XE5#+ZxJsJV
+IC9JA(4%k@lEzF?t6|AMwUHtDT)mzFs}kk2_065xRF)0RqA?poNOd{Clwy?jg?egvs#^tGf`f6v!DqEY-G8$K@+i;N4Ca>3h0P+
+h~`jL%`6eXD5Ns2WZqd-=TRiQAawl#+GL^vG=e!fE^ash(uS)i<kZV<`AZz~vxXy_j-7b-EgRQldqXtb9CDS{dMN$42HgxxOlu>
+?ijhMvgw5IvaeGXdpCW41L^aYbrDwFPo;tM}K8%qsz&IGm+wrIJ*ifd@eb<lr+Q>vF3#v{aeuR6(QreCP3bhpF#24?vm=5fw^9l
+MKxRkyX%Q{HQ*h;5EO4F_>que85U#2N^O}NcUHT7#ZR#WRA@e^r_TUi(R!g_{08i9M?s+VII0&QtOg3v>2><nv1!X7i1C=d^HvN
+D1RC9Go=bY7ybV&FE{sCGcZ1OuAonFlgPLAC1%X_UKGQ8(26#q^dTj0c9!(y|axdV^n-r&t6?n?h?*?Ib8@nuc2`l;8+O4~s`Th
+L<2M3AcbAY;1rCvF>>lZAxNkZvms3_8Lj`bR`-u_$uFUxmzpPpW;-3AW)!EG|v(voUwtE5v`fSH?$1;kcmN7)d3%68BJF4QcGmT
+3ULBsW-=$jnGzx~ZC}&9#FECN_(^OPI`In-im}&4Yi5j;_B>T(Pz6a5xj{1r<AJzsS0BRxQcYIKj$#n1DLl;w#rtuExRA`_z;F_
+CWm0aMj3-L07?X#NC%FVnH}0cx(lU?%aIzJEmIe+(JP}o*E&G$kj!s;jumt9P4>>j?`|W-7dw980<^z1ykD^ZKqDsMJEXIC}Kc1
+Ve#lDEMmc)=wA1>D6fm0Df894X=c@(cczCYAyaFGsyJDhUG*~(H%db)(ltvw#+r4>9z1Om%!S{SYzP>|$z{Xux{+zVbpzKHeGeG
+h)Cag^UKwoDNeVmTLA9x$fnW&+p4oi)*qhrw`lCSJ>9Xg)(yX~aRCmY}9Q!JgxVWfx8R`KSgN)<0NJHn77)kn1=)9l>N^y~hmFZ
+#Z68hM`%5N6nav3zV;uF71Xb929AbP&f3W^CuhReDqo?4t?Z@O5Fih-l`v@U&B%THMecMQ}S{A8bW;$%2?#wGk%x+XBw;2jun(N
+Sk}}{sj@k<8t@sC6Xp4`_7zLxFr>q{70QP44Z&#kg=eQeC{Z)ks{q3?gkM(e!a5*JsP6nsW{NmHZ;jr^W<XoB-VEt?;0LoRLb_J
+~H#eie(Ds}DNuYOAXB`+N4N7DAKP(Hpi8A!-KTFK60B2fGR}$Cbi_f#$Nt?w>YJg{p#yGy1mZ<Fy?b9W3{O*{pvf8d~8Xi}XPXW
+Buwkj<?A%XA2U59z0*X{$YjyK}m;_+?_HRf#dwK!fiYU#YFx6i$d-TS(?;l**Vd->Mn^7<XUdk^1@7dLKwk?~T9aN^v#-}FA}t}
+!Q|lTfZP<pX%CA>Q{l`H+-R%vN08cZQXRTGiq{6vG1Twf4rOq(c~@@pih#?8&mj+_E6i=JzF-PYDg?hkXCgt4-6NLOJdUEdo?@=
+hJ`-uZjm8L@*0xC;_vVu|lJB<^Ycj%^NP9(e^1Z{3D}w6%9Uu-$|3iok`c688b(F%VO2=k6-`=yZTcZ0g6vl4|QVkvrpJGm3j2K
+XETnWF)<}TjMPL*n6&fap9apvJs03WM<aGFw7fwJFlnWr#T-YJscn5BcfEn@GQ$<b-TnOtZI8BtetgK&xC`BQ(;0x6!a`M`d+4T
+Fg)PxzZn%h}pofB|$hC4eHq9_iYpTlv8=i6SK`TJa1eJ^s$)v#}NT)B&ku4kpYuE$(ll&#^4RPtNz2p_A;VRK3$d_r{XqE?_C8M
+FCqA=JuMFYNjAi<9O8Hhb2$up-D1s}piPP*FO^DBFT4$_Jom}2l{%d<lY@VWZ3bnGdAE$kwtN*n$d9h&YdK7-S$Z+R{sgjZMsT_
+9)vR$as+9>v<*A!6kyMyr?M2^_>E<$fOWzUZeETQ##?)~p_0&&9L`sj71WTbqcReNfO2O>1-YSZbygKCmo|(uv@u4FNR3LORqlV
+lY@O522`u3O(pM-zUO{Vh#gODYs3AbB4cz4-k4SocRnx_RIf|-FG^;OxFspc%F&OBO}n@Rbliioq&PdG8esrQ@vs?XDew?G}evf
+J^bDHjTgtqUa<FGf7t9sHTE^6LL5886|y_$^Ztej!-1QWp$rw2cX_5P%~Is%It&wmIf`=IM4qW=XgvS*jWR4(ikR=ApQEtxIs7`
+(Tw2=SpkEK`O6r()#}0-yY(1x3cWO(j^X)}*s<<Iu@EbdL+0i#14C*oZG(Nc4LG%6z{%!mShLL*XtVK86r^sP<0ez<{WMj*KDVf
+1wCkj4_Pt7oU7XKmkiw3=qBp!|JJaS!ngblG|0d|AL9PBRAhj3_phdd|CO)K;+_Iw!I$cm<CKr(}sw>sJgD0rJr)3d4j1^ihIdN
+nARA=5s1I`s^Whs2DD=bL1uBEr7MS{cLHx0p~YmJV!F7m1T3I<d*zc-gmEpQv(;LSqj0d*T%b4;#4>{dRLm#+%i?<BjgvnT!2b-
+E|c|j_=;-z7XFubJJUxJ-oKN9Gmen?(Zk%pW`|Uf32PO?+*0cJK;%17fbpp*Zkt-+<jle#q{RIrLc07#lVd^CuXsP0v~RT1-?@D
+ZlwL+!nwXtE#BM>*a(iaW}05+*RgM0s7qH)uEkx$Y@p&w`|KiK`pBtIQ*$>(?CkO89qiEBIQ{F_e{)9u7em5R(%)>ueK$_T{!gU
+C98<ram^lHFWTX~?$N{)k0_G81`nw<zufCV=|1zZc{dl|g+IW~ePQJzIHsI*~nD4fI9@<^p9jw{<8SxZx#dJQ(dfuttndOjYD-M
+#rU7yw7EFDa#ss`FxlqZnPzEh$OG|BL6xm~yQ{#tt8SG&x2`1aZUbTrM3&OTw{A!$Xyck#1$zD<WillHy!q#MiLn-bv6WF)O}B&
+*Qcm?<O9v`c~?<1h2z%q3v%RN~F`H0-AJ5kj|DTe31NHDD(x*(karXvzVPSm5Dq)bDuVa7o-4r&-Etl{e*%I(ps*tmI(hE^g08K
+cuhJ#vs(Tt{Y;QEKTCVrIAbMP84aC@J`udTdNxuRxtY)@_^{{??dKBne(+a-8(#DJIBrb@(@jD-ErxS{p~Ej;vUH5Hk94YCAy3n
+-1Mb;vK-wq0kzN;;m$HyRwvEPMpcc(DF8tc^FB*g)TG!PTA0}Ls3RwAh6(5j7-u3E<AeUp9>ht{%k~WS5$o&Rk9HLu?eSB|%K)y
+CeFRM8;>;K%50JkgQr|Z4i_@S)x6Q7*-U!#x(SML9SmaECtwCkzYGh4{1N%s@&*^6cSLXmbyBRjFImff~CcASXxGl(w^VgGUb1M
+oj9PZwg`nUQUez(59R$orfl4Ex|s{*trv$Z=>@51u1JcZD)$n#QO-aBKjN2k>~s)rlHP4l$1;a+Iv;bFWk_q&_7M~jWUi~c5U``
+c)m-a2^cxosOV92zhFgxXGz`d8ehGMDx!pCt1gUJT_$qnq>>w^o~j+roUI3nS@f{lQ^&nOw^bdvSP-E{-?NGseBnJ}JlXnN}W8&
+zgtIZ-eXI;|t|<sCMn0pIV)1<@DSNMS8w`lH_+NBztA4>x3rjrMXTvBps%BnEHc3Q%5RlT-ga`Vs1Q!FVSgWpyBFPnBuAJll_sK
+tdqQ2$L+~*V9~BNaSVqms(S!3GrZVX@RJ>BZ*?qZe$)&+k__(0-(cBxvF@*<l$Y&PrP>UD?CN2<9+}Dh09R?HR`>Tb>GX&?Ad8*
+aH5zRBU@T{BXEMigFR?#_KR~^x6*M2mtJ{BH;&wReLWeWEAo947+4E*|c?v~~)^&oT&Xv~>diF?eMfa0W(!!abC7+d9w6J88B}>
+<O5BV-#eH?jWE>~`85+&Vv0LW|i_^CT4NwdwSQS|_Mj9R@;)iFDyNfWwsC#pCf_`&`Gni<xov7Z!{pAohn{R#b+JDDEzd+SLwXR
+?2_jE0?w_#k;YW){)zNAbUh+>J$-gjI~GVBhACh4^ns^0Bplwn9I(^Q0V%<^ebSN@g3r_y4gK&GP
+"""
+
+FLAGS = """
+c-riJ3BXlVwf~-viiR^NYM_V%A~=gPvxp!GVp5uE&Y4>Mt?ZR$gJs#Xa!4&rEi23Fy=>5YnOSNMIFp*9riN)wsW}AP|5<DAbIv~
+J><PY$Al~gK-~I0W-L>a^_Fj9f-x@Q1;XJ<R5i;*LBR;gp(PZEc?_6{AovZJ1RKJtQOz3nvuf6_SzfbH;J~DFp=Ie9_xtQdMj+y
+w2@0~)vL&*8$(mjV>PsoY*cK-jENsFHU>7|#y@4zW1-@C?UbJiI4hc$-ouU3QaOn%^o>yF(0SU%(!I^;MC{~k?-95;FGX=C=y1u
+r7x4MP4($hQeOm5}`iSt<X{)K{(`|N0^M=jB4|a1q(=yAP4oA0TUfaJ|`M_WS!S<ic6xu9b)oH2?mSga{}B9rLcd)QdWuN1u6h%
+9rlm^;2_p`P7`zpPIAX$8Q_6e+SZ{H~zEem1iIS<}dHO_a~=)^e2ye@kiH=nUTN0aKVDxfBc<e*4ut(GL_Kd2swt3Bgf3duPj>l
+^1p8xwA0ONjJ$dEt#4XwIMnojXC9va{o^h;a=<Z+edSs*l#nwC`3fPYk2&y(e{HbmMK^AL{%zZR`;P7Mf6u>ltBdd5_w!ecd3R?
+n`OmF<#tA3VncpKbzW>nZE$-^K<5s($J7)HRd;hZ6w|5x!gU^xQ{+(R?g!rF_{<6oO&uzNn*fFm^^q$*pd%ANQx!?=O_V52~?1b
+|PIeYBb&YhcfZW^}erp*@JIP9(;ZZ~q*nPk|hYQy)B9lv0+F)wd9=EdP-zPs0i{zpz_$4(>1??;ZEHg-biu~j+`toq`0gI`*2<V
+yobowCaMgz&uG#!l?KL{7by>~IO$_7d`g@$^wb<`MD`A!8@yP4N1{1>##Ll5;;a>BRl!4qNlSVQW6H=^A7AhQ|5Ne_r_Y|IHmeW
+zL$=;kU0k<W{l%*vat8!i7J0@FxR*wbPFdm~h9+L;i2&b#G?_$L`aaOFQ?GpZ_-7=4`UrIpplwtIr#<`n-+aF?L`4&Z0Yh_{R^k
+{U0O!A0-(fU(efh?9>;Yod44czje=uabF+3&s}Q|zhmv;x2`?>qE)sVJ1zgt8_%Bl#*+hHeRROTA06=8{B`a*fA^8uDr5KS{Ec=
+VCC}Zq%4(;MCZE{;!CeR4H+-YxW^Orl|Cb+MZP7pEx33?+*~Q~GzG%Xbize=H#?iwke}C+Zh5uk9@A=(I_sv^r&fJye+^6Q;-~Y
+G|K<mu>_Y)U&?jPK_FaO!_jWfr0rmfkTwnk^~eq#^({F965tsQb}=d7=tNp9&d#`Rnnd(h6OPy6w{<L(+TWX`}LbMk)&48DE9;5
+*jdXzc8lUw;1Phi?7a<zHB7?CE68SIC~H-@fK%8*hKoxG`poKK|Gv?|IjKBL?3${GEBJ@7}QgxbaWV-Q>ETPhR_r|0Jh&uG@2G^
+2yGeHHO@}(#GQ^;&;gZ&O4l4NM?R=zq408>RGZTA)Rq~&yj^4(s_>j_C>PB?S$Myu6P&8r^`6#xz2(GoqO-?oNz)X%Q~EQC`_br
+&~u$v=65cjoeN0kJaYas=ac-Kw~=vE=G}DP*)u<T{2J3ZKT43iU5?792qEtux38Wh6A$_E{lho7Z!0MBeVY&Z>6Y7%o4V-10SoS
+0cflR&zHsq+<ka_*Qx3Uyi&1y3GIZRu1$SpJPTJ_XAw!?raMR~D*z~zUn?5&i*t2VIHg3PpGo<qrx#E(M&l33{S^ZME4PECfvc_
+5Ca0V~xyzuwut{pK&h+jTH$Oq|cLVhvsfJKWIUG<Zj`)~bKGW;B}<$vG0?z(rawfcKDJYd|cH(q@5&Z~cL;8wF&9{ACf;O8URz>
+n~?K0NNgSO2+b=e2%c_{I^NPWmJtaVj5vD#?Eae{S4Cx))$HE?W5f{0DFP<yp6%zU4h1rQ>Gnn&xTbd%t%7`h)+n_WJYIT=$gCC
+yt-cxr5}BwDTp>q0q!vz$kzfY5YF<7cTk7<+>HWeEG{qp5Gb#+x@=$**nKi0b#GdvGCuo&Yg1DJ!1~~^V-|w3(Sq#u<=u0{M(mz
+yYL;WpGj8#Dp~n!<c$5+&c49T7}#(8e!2jUKl11XyB$MD9Cqghqw;BY)cSjkhq5i`EShukAOARL=l%z8Pmb7*9JU>K->3=Wo_PK
+P`5?#}^`764x@%a!zmoo2Z*j~{D}7=DtnshE{`!D#b_RSs|5>#1X5;nfoiIt~^YT9*zH__n@*MVFd3Ey%jGasVaOJyaO(LJz?T>
+42a6`X!Hd&=#{^5lE?|b~FtN!xxoSUxR{L*RXe`@x%1Gc@647-+WJYmK&zhCRs+sKR8kr%Eb_n))QkG2?a#X5t&r#750vvbps^M
+5dM_?dKzudejsHtRh<WZ;V%th>wcCryNrxM1PJzs#FIWS>)4+36%U>Uc8pgJk$I6Zg4#?xROvKmX|Ko;>=xCyxBXQ*$mn=cu3Gd
+(jqCCQf;H?)_i=+7G@o<+yCbi2|N7$B-e%?zPtRiBtdn>}!|({_iJz`~IWPn|suGbB{c4?h)tScgWZ8od_+uaN(kB|NOT}$Nmr5
+_PlwU5B>g#annYfFmZq1iZp3V=O3gqpS<$8*!429<0a&sU!F~lzm^>LyGdggF6zAY!oTKTbMxst9eVRxqi$Mt%Y)aMOa>h>Y5b!
+5*7?`91K)G@c=E~j-Mi%`d86L>j$vnRzw@LCdQ^4(^PkSs`AUCVXXwy;9mxmLq)9kW7yjpo*{}a??U&9v{F&jq{bR!&=V!ww?Y-
+!}b@Q3^{GZnC_o3a$aeLme?xwlGcWtxjBr_ZHuf6{0llN^g<<8Z%zjM{??ocBpO?~?5$Bw(`to-r8cQ{JVcYKzdH7Q?5$z%UowR
+7tx>;ib}GyCQrVhP}Rddow<9dl8?JuV=lE?DC$2kb;Xa>wIC226t1dFq8%|NEB@Zg#?N`oHgIs~z&QRo?qk@$R2YnsLk3SATN$d
+ruv-r&=XnAU;H4nK+V>gD2th6k5A8_lduM^oPIw#CeBJKJU(bzH!~81FpI4|8{%d<-5(kbl2IJojm%)-443+Pjut&tTSQKft|VQ
+<TZWejsg9?JBeI0`3w8Pc>G*8aMD4qKYiG@uHJZ;vsWGsKP&BWw%YmZ?1G*8?LB4DtFOL(&F^2F@&12qH0qy&M*efq*3aZWYj3{
+yRNr%ZZ+Mn0%-6mJi=KRK!RXr_U;l<j2Hx<<+JAUtZ>Z_Rf4KR>TYPlDfOFT`{5u_`@}~L7Y6tB-^BZS>lMcR^4E`<|eDTWfyx{
+KDx4*yNc9*R=W$y#>@BHVD*T#IK-{>>x&S#SE9<b)UJFI)pwrfouZ`P2PUw*3J2J`8f^T`_X$vg6%m<;3KAJ06%F5HJ)Fu8LI>w
+JQAK1#@W<0kK`cQtv#J^qhZFa7nChkowvRmc36jQZu|sgFH2_v%j_@$-ReUBlSbl>U~GYY6#eE)DAQ!V52TF50bg{&x3$?~J3**
+k#QxW&OV>Cg&r5(flW$x%J9l9R1}ld~n96zP{0v)du8?`RvK>(nb60Q;+_9<c{{NpA2pA@8_PGan&)KT)fxD7w`GI54`I^Lh==O
+GVGpaoqW~bjyYzv-OeF9pEq~ojpq&?Oh$fVGW7P7k3Y=5If;B@;+(B^o-=$W^0mEg8#-#A31)>|xNyNM&%SWgg%9jA<<9j+-oEP
+4eWotDgS>nr+4eFRhC}u>i)dbgefGQlvH#28`|sf^bqLja#$#~fxzBVn;ukJ@?e9<DvCpyBvaPQrBd#W!PML83@2)xM!#m~U@5o
+L1T}#LZC?)uSo-!%l9CW@%Iv*pQ!$@Zu>1;we5*F?$d!K&Vl@D&cC*S&#$HZnYl0lD>P5)=Ly*3(l)|AN$7A$yZ&Ltl><qPx2j-
+0>8*7NrmF@LwMW{*F3%G6Hh=6niWa_`qRxp?BRFMc2&!>4U^==Egilxe@XW#fEPwf!aJz=^BfM97~A*_=X^rc7V(*9U(1o4*`;_
+%{zY@W1z%^{t!x^}CUfGd9{~idlE^+-|@1j!%E+!>dgG&Ywr@I%uP<rW}}ma_RHGArFlC$Om`K_ivA_yVXFMZ<XnkgC4%;58wFg
+7Y^U#!1d@Mgyy|@G(MdVpECQOPwn{adyf3zji+sL)s_6m*OMRLKz{rO@}nE~9rMN;3)UEYve^76viZ>yH=6!v|G{~mU$f@$eaD*
+qdFkb6{`{w{e{;gK+l_v1-FH6AR^4~pzvh4Q<a-w!ap$5V?&!SluFhX?-}R8&79D%|h<zs?diZ2I{L^IkXY$ABw8018wFaz6|GW
+AY`%dZnjx78Xx$D$^dmlC8vTX;SIe3c?jNIz;>ki*{e?6{WfBf-Bzk1f4>#TDdA%7-hop&6wFYd_~E`0FsPj7bdd&xQD)}MY#KE
+>ENAKG_j=bAMaUcJ_<zg}B?a2z>y{GW!6xPG${hfE&5uby-NQI|bJE}8e-$UUCjV)V1ab|l}Ox9==7<^KNEcSnsq|DD@?Yol$?U
+2p4r@a%ig%&Sh=<f4h|?l$CUvew7QDuggS-lmSZb?As2Q1<UP8}Yl%M_f8;#Np#c4LNX|spHHHe&ydUZ#?>?^|r}7;-z&)z<0*K
+{;>T1=e9m{%pqi(3m+NUKi}HEu(tZ>rZcBbxaWU&``yVS|1@UMAH_<4;_8olr5o}eqNYytJ!PiiGkD%#H$Q6@IdvEE>0K7=zU`v
+XTYv4{+fUv5nMdaw^|4ELn|;}?v%j}1{CnvxvoG6W)}>RY<PZ8qkCA6iBY)X|+|9_{gxpEU9eLUEHH19>TEEUs8_;}>zo1&<r%v
+s>{zT_ivMB%gGx^>v(+>N_&QEVX`k763m^$r}bM}7f$aj(>e{uZOlO7zr?Sq52d0_B%4-XnOb-(BT{mOq||Kq*R{m3f+^*;LXgU
+QF=M?QWC`G4=7I{k^q?*G<hKid72%le)4D{|6x<fLoKNxxnH*h{DG|K2YSAs^T_-<AAz*q*m<xyLQT_t<s+9myd(Or3GgAMZTuY
+iGY_^z3ZN5yk27*a>UxH+3fNYTz*O>hmu=_?_?HvCdZc_J7VAn@>HUGlzWVnvFV}Z%Zzo_S|MWeSX-x)_v#kt88@Q)LD}*J&Am2
+*Sy8Zr$%pg_|AVEuzkKTKd!c$df>*V?>gl4UAH`K^hRIW?Ul7xdSTs_ztT_U9X|Eln9st;|Mu63|8*!idXhfQ9KFlPsjwS-<H@`
+J_Vv?l8$a%*bqD1GbhVWa%Xhz1XLsgJ?%YBa-awAK_JF)aKfC8fd2_B!=(I6c%{hJNOUO=_kg3O?H}bsIZdr59eD0q<Z0xjgciy
+)OId6PEqNjdw^JmBGu>a2QAv^qp3_f`ptcf=~dHrfXAO5%Zto7*r>e2n>qtp4mXKgTTVzC=tc+K3awmD<NL8r0xP9p<9L#M$A$>
+09r+&^A^-wo_bGs)>Q$mgc!BXQc~j#(5t|9<V&y}tT;den_1|2g7M)8JY1#_MkkpLW*96TdQK;#YpY@zy`xVDlqK9ykqlLT}u9$
+CD%W+<32(<(5a~^XH#~wjzTMoi^P(e-<pf{rY<^7&hiEn(t-l@nrb4{onZW)XuN7cOQH19^>Dg4LgYsIg#W)>wR?E0k8e@r}-kg
+=wY((Ve;JFhhBfq8TaluZriPnm^S<GbLV~k6X#DJb<*lXKTd|8N``)l4E?XY*LnATQ=u0gcwpzR?MBYp^u>MmetyIj|Jri1hqfI
+yeN0)OM{b$-kWyEyvJK}yA>_x?C+IE3zkYhvzpnhn18WX_VD(MzUulE94W>^lzw_9yfAYwt>&_dz`dRP&#KWtS>64!O(Z(llw9b
+d5$UE!?Qaxp+=eyfQug(AdnCagmJOA*G0bAvR;I7q&er&_p)2HZ3f5Ux$So7dDRy%0bRS)Xd@1Rxq{%pG0aV>o1-}5$_@X$KDKe
+YC453Mm8q)qkB?dj9*x%rBZf9Ci-Mjx^6(36WcIAyN^hfLo;7xn7X&ka8EB{Ka5w%_y5ueH{5gnaFt@1H&+|KyW5e=>gvPW{x{d
+BKkm=Bzn==9O1XIQ-<**^#i-x@x;s^u%6}e{vu^=jM?`^XQ_7>0Nj4IPIr*?Q`Ya@jrfeI-YVCEqM9mmxs=}BCqV+QA6{C+p#0x
+|1N0jSDtz9-XHzy%J+Ws>l=?dbI|Tz9k}ah+3@}M>pTh4p1)}j-S$GV&9~=m3`^VzLuc<lLywU8ch5QZ==a^Y<8C)?x9i9~j$3(
+;kM0kva(>8Bd;E}&zMPD{9L|V&KHD6&|AGIxm+te^3&<s~ULW-7tp^{vJNfQotIZlaW6aNQzWQU|{o-cF>^0!vZP$gLZPqz>)S9
+zL%ouys&&JV12|1K(vD0Oo-ABkHgv=%6-WlWa)_LRM_h0<uqsb?Bet5@iAJ}-42L^Av-A*5xG5(d;UnUpkPj;y{z3*m}aOm(E6F
+RrUvbXRS`s8)}cR%3-Hsc#)|8J80&Ydx-+@(GLxz9b;zyBkQJ%TEc8GHM7_%qC$`^<^A-A_nfvU>^HlYEho>t;;Rt&<<Q&p6{3{
+ia>|+(w)IYvAC|k9zM6y|Y{NYW~=oqw+JN*!#-_kBT#<7N^ife|+q&?SFmGdcS&pz^`7Mamkr8V7LDGW2>+G@u91Jcv!y=58H3d
+z-wXK$7bx8XY!{fItTxvv-giWV}8)t>+;U--|y^rNoU6XufF`!XD*#K?lXJt^yxiMJz&pY^&fTBDkJ`vZ82lU#lJZ<`|>FH)h#B
+^{$Bq{KT{{p{^*8#5h`ZPTyz&%csn`r*Bh*P<?vOm8b0C&L(ksvoqu}AHZx|K`gC4@_0@lkJN}B*C;cq{=Bg8ZI^*3>+<yHFTkM
+=K9rL%?b(c-@L46L{<Qy{atQiO4TD9oDCm*_Uv#ssD<&4=2UODL8bI-Wxq(Rf)|Ghm9x%w9y^#3XEx68J(XO4U0j#GZ|tB+iM*m
+0|F^PwF!e;?WWn0%`;W#F`#<2!dl&pmU^26VH-$*>RHxZ21YR~>cOI@4xOeD&XNobX@&_rvWE6~oS@n_%{voGk{OHFHvaDp>R+d
+1Ow%4ZlLx_##>L%jEy<t@6H_x%VrtzVYP4kMFwktPxx8^Mj3c`2Kp^e1G7m{fF#1b03@}|NhFA?|JOVd>2XPth7?TNjYL9nYr(4
+b9TG+>_NX@fAxMV%UenRTgf~AMEd7dnmKigug@Z<??FDF|LjgazuOf@?fHLuZM*9UJI|b^PyDa_`r7Ab9rlm4ht6kf%_nR9ovbt
+y&-DuyymIfokAC*EHw_x}2STnVB=6Rl`{(<N7r*e8CkAZtc)x*<uQK5ARn~nxTl+EEZ|2OWA9>``SqI)F1n1&WQ12K$?92my@Ph
+~Y^*cWw>#q_qlzbKytLG5%jhVCOKP$KV(QzdI?0hox<CCQ{E8hWQIuDS}U&x}rkeBaTso%jrrw9Iq<Ua>obHJnpFMY4`6nT9fx$
+EE&5075yGn+`k;A;oKtbgjBx%XUl#l<I|e%<&fzus#5T_>No#;{oj98|8ouf6u#_19fC>tjD#ZS0j~yUPzi9m*3=efri1Hu~i*Y
+hJg@pdWpOT=1(MKY7}$F?iSo{nvsw-uTZGyX8yQ!*~7m_RBstYuuvO$SW_BmtQ0|J+$(m3(2bI5PHy$$dupAn()B9XY!3e=QeV{
+p-0i7pSpYPE%W`s>_G?3n)KkGuRi{i*)xaD7)lSacf_-*XCrLlUU~U}J1)KX%E=!(@zb+lX1#W={M*a{4{g1{gTpp_aMKMR*m%S
+H*WYN?0YCrWLFB@T`Ez^1!RtRT5H=L|zhkG(vy~6@?%xiavEzXkP}C~zKICw{9lmXiVb}NH{2+K{y>az#UR;U2sK_?kY;y`VyUy
+8TUU=rVSzmuw|BvrOJ~r{OUAEq1<H=;eX@qS&d+PdUl0j#X_0Aw`eU&_Q3fbY)<i=sEt-KPQeIPu19@*ukE7m^c>_LA~;(cqZ4C
+=X2R9K1Ur-UjIsiZ2?+Z;y>6uKZHkL4*UkCiEiBNdK>aWY9Bt8grgV<|Xl<7nUOn<}r{xa4+*0iZ##@d8=|Mtbw8+c;?_#l5MA>
+n4tQQw=AnH`Q^(n^sU9?XJAUc2=1;^>A+vPT5J?tDLMooqD)#<8T>^;&O-q263Dq6#ft52#4JSkKuR@fmxk{xgVG1>j4%mN98YA
+2uB2B^A{nUl`n~u4@AMgJX~Lph1gg->t&2b`%U9|<9S)(vZSPB8cy<tKxO`KyqnLM`nyzRisrwXFv06NQ)+(dxx)NcbzwT8R7+e
+9n1fXLBvlQVowKr@xb<8ufvWXzR<<}lFl)fdoK+iE<yr_-%$2V#4uHP>TpgC@?Ai7;a6W-em<QN~Idhf{oJ*h!mZ!!hj0#WUbsY
+EMWKAHI!kcWI2qd16YrQH|gi}hcR?a+z(>YTSPbs;YoOudPP*)3sMn*D;2X5H>!Zi((40@+t8Yp*()0ZMH9MwRLV|d`F2y5W9Bt
+rDRTDY!;Yz|}nF*Qn5#!YRddxX$xP%+uYx%T`_uoPUz6kB3>f%4^W2LJ2&a;Dp(Xct~gT9uzR^Z(6JUm94|ibe0jkrMxBMgP*OK
+kyz7`UAUCi;xP-hk2R))j;T9R-LJ^Afy~7)C`<ltYRq7#^sBMEVX6&6_-M^aQVX&8%u&}!jxXraC-PK(>~04;llY+UPgn<R2WxO
+I4CX$nl*%qFwT^aM#MpdBu=gPM9%A?I1@?0q?JJ=!j^+XmXpNvv|}NRo|+7QY7@U93gmE9j^?wU8hA?>;rRj}GB~W{+nIc!P~4>
+!0UZWR=q%$rhvhR&Qdib6y+yvS<FKL4_dWUaW5k1l13GSvc;>|sEw9?*=_Se~PuK_kd@~))Hw7oGJ*^ah@>K$r43!U3sipAco3D
+c$7BEm!z}C^MsBI*ie)Cl)%O4;aoFLsO%Jcf>YoCNV<R#6eJBJL860@b1`Ag0{+A%%)v^-Y6;m(^;p4S94{@!6~pe!E)oYD9MAy
+N{SFq0@tkhVC9QnLIc)k}R!GBKsf<B3W1QlC<4JF~=;KKXm8FR3?jyP0U(5kCE}56DDJ0#GX=;y{gX;+#{}@n*FEE6OuG$mZK6z
+5A@`*o(xo{5%T3GD1U2Ri42S6p(-qBB|EMBifJR8kv_a<H1~MzI@@)E(-uNUhPVP`DPS0ay-XGkyyqItIYjbBPi2N$a#{sISu91
+KrgE#mo#ZDN<3jMQK$knDzvf+B847=pu}<_g#|;~4T?hBh0@;@nK_zhvl`ymEeX^XVd=^vj8>s#qFyT4)C<7V+Jm%(<M>@T#n9T
+xrGd-ygL49$W@+tYRmVYw4EF!66PRk_XlrK=@|rcyBx~*e!5^vBG@1L<)T#-09sV3OcH>C91)XPc+H4sGT|pgZ)2umYvi6CM(q<
+2v3ge&(i^G~Uj!~^@XdoN|vGb^}7G_Lm#a54+PUM+$l7RX^>4ln_gSha|U2IFL7yrPVD=L(?i3(3*I2(X=ITI;MLMBDh5+j!EoY
+G5gPFmvghaS_h(+Dw!V4Q@N60E>QbQdL#y{Wk5dU)F<wVit-a`{S0whSV^zf=-b)|`bwpn~M61Wyo!TY@AI^~i%OCzGGv@Hpkkx
++pyX!ujdjO4h80lB!myVlT*R_7_qaQI^gYc6WH%@Z@KvX`xgpY#<tqP;G}w<%@-C?6B%Mr>F)Fp6?!zZWN}G%ve3SaXAeB!&afh
+n=foVaF42YUfz0`EQ<yWv<tc(U}Z_5ouRs{(ph`^4K`tg#eQ?VG{%8xKN=lZ+7G~qYmU<*rHp&h*Lk!U^KvofdHT9xtwXYx0(;S
+T>b4$zS?PDla-O<fkJNTf?YGo%kUFk<Gte_H3F`1b@lL6Jk)LPV?MwwK8Veky`ipHG1*J3BI8H%p%SxEGAJY3e{TV2L^9M72r-E
+f*>s-!r%nNZsZ!whh5jPSodpcSvQ?zkGW=VJ670E(ejth*dqD%_&)%H++dAcH8=?i*i`BX8|(XxtH&tcSc!*6QpTR9?_+JIh{V$
+-2KfxTu;9W94uOn+wj1HS|MZ}`Xnp)=vYgddds3x9L?wkZGzhT70_nCKTEKLbkvGiacoy1<}+D@w%S5A6M-ley`+eAB?qMXMPix
+~jaaY-5xaEm2z{aty2Cyo*TPrGujZvSS!4``dXf!O$lEr-`g*QJy<nSvMzCrgu}B>zQW%S!@lteNj;x&!+OUu#ISbo!UjtD{uB%
+jeKDQ)C)rKr`0gL@s}RBil;oVliuViEUa43Q}2P(?9V7oF+yW#pB;yRosWu@kfFt0hKACyJyG6oH1f1#RCh1l<uK{D2GoN<4+I`
+C3*=fL-VBB6B84fRh?y*w^^HEQQ`#@RKhRFLyGDkwI;8H0l5cXC(Y`ZvAGWOar|JFG-Tqi?dla|=10&;nl@`2*OT}3yISUuEm$G
+odaX?F4<UB|XE;vr{#t3m*{TBA?_1l##Rr|F-zNz&{ZI{$`PVKkF9S6O6)Hhr&EnU0A)bn{(KSt!+9e5^Z(R&j8=#J_vb5x2wjV
+ct^2JgqIB6pIIZ4{T9Zx;J}aofe4WzRx$`AVpY%1<8Q4W0mtC9v2~nF!-xY`|ul2PF!8P6JM4A)v-(+9xIeH1Y(Lk_IGd987;2E
+Tbs*5#chHIIMG?yAm;ZP)1HYl@a#-1<x#QU=5d{=1IAL4ICHTUB((t2{4$$qd^$wFJlV_Wdy?<5yQbFHOr6cB8>A4GvV6*Il9n^
+gJGuX!^|zOJ<Oaq$1oGV{b{3&K^zzliWsgw%tT;cY<FP@XAiS54pg0bn1ygksB)Nz$iCf_kvDLH@M0a~Byjb$V&U*&y<76Qmd7J
+Fk_!TM7tm`5m5V@_B01y1t4O#CAh601c&>!<1&bvq2?u-#CqS0OU*US>ApO%N9GW-^xCV;gGVtTeVz|8F7}O&_rA7J|i<mGDbo-
+^?gh;``B?y1>$LU)Y_a@lSr-1BVeiZuf>t6v_2F4$F6`il(ULcy(mj>&?N0_5++tCyVR2@Db!YX2y{IwH^7LGRm3q!+4hqyWnfl
+h&}g=5lLItPnHOJF-&cgD*OmsXF|c1dn$uxD!an~-ve$3bgcvCsfa8K=qPK6xG`&&%|A-sPm2rNAV0bypA9!}V}I+_J{4(9{WO7
+XEo-CE<WNDFKH3G%4A_p(ZKYV8-PG4mq2gw6VHaqBOXJQ&-`d*1o3`LH1y4ShaxmpsT5$XoK&>ZI8*g?fpYbdo+g`Z3U!33)@s2
+OEV<p6=PdaAR0a~LuKa2ac$nlbj2ADh$}vX+s9B%xb=d^QLR6g`$T$axw6mhw%v6v_05l<i+*kH2T31!ir#LiaKaK1W`yeTgH!}
+jT+E@nVmnB|8AgVLddQ@Dq}P{rwZ4R=);BHR)Os*vk4vquisnnZ-oI)2rq-kD{hQox%c_56>ikWbN9p~BI4QccZp7=G9|;nSg7Q
+NG6*2M|xM9{b$yrz!Gj7E+ka?aZH9o_LbZ3rPk^)rA+@{OXSt5p)uP}3<o&=*n^SYE`{9?+?3n!Z5wGmeM0qY7Gau99Qh=z#N91
+JR3LP84$8zw}_W>aKYC0a@X9?eoJZEqBcBM-_ehmdPaVfd2^UJ~Njq%l%avCs(4=@;#i$E>`)I8Zwa&9Dr03E;E=3DS&ua12L<&
+`||VTRYmN7(TROt#Y(;)o&&LkfYz~<G`4&w#Px*xJn$SspCF*9wpAp)Ont|Zltb54eMJkKSvMuHp7urdG6H2rTKwF0F555hx6lV
+XK?F@NlD#hu7~U4dbl2LS>u>~WP)X{ekcMrkz*^y^j$`Q1Je@X_Va@MZ-K*|vGW+rx!E-<rB4gsA@0N(Am9qR01?m&0Is;Na@M0
+%q*~U=1zl=I<>AwTHdUgwUbc#PDwK6>Q2z1>rTz3-iPPr=W^hdNGYE}i+6~s=OtWcu`KhDADI2FhGyQ?&QwE3r_wbe}ABrgZ7yg
+!5zS1!daa0$n8ZU4zKpZ!WRvM?IR#k)bXTd~>IErkUG(X2Fi@K-zN}&xUTHX>BBEK|8R)SPofdpGVLunk)${=l11}&38gvO8_rP
+>Qb2vGFaLB$wiz&IHHkB0&<|GzC$@`XyGr<_N3(#C0ZhDgC_2HkK8YD8}aDT6qp=z&E;#BeA!4F}7GXxA&F4xFQ2#+9w<(BEpU%
+ImE}>C30GUNsyBGqm{uY;NK@E-UD7s4Cak5-QpbcEqfXuyj^ZUF_cmS0f)_Rtz9jyGA3*ZZh-&G1qXaap6WA!2>xwk{eJ}H9>W*
+)xiu^6(durdTW*EU+pR?%Tr3z_0T>iTTUZc3tF2}feXg^)RW-7qVzw09J;Bp^1*CJSIPo$OPCD}hd8OA(P${9zfuCHKz}6$S>dX
+emX&!J{<QhSmXPNp-=wjOMeQgEGC8uCeFZ^kQm}W4z$61xY9_-#(9Oc0C5z+mahD(u1xgt$U}3itZ&4?x7q4iANr{wMGR*c=P~5
+@Eh09pDNC~98aKj|S!k8f&35wLhXu)nP1HvGN13Z42j^oFD!dUgpb&2HC+*8>M0<<L(dC42FOzBVqRjYHUujrs`%zExJbE#LvpD
+jqvX(On&GUq5QQkM69Wwr&fywT*fV1!oj6cR5pYK1y<;xy96x$-S?H~E@&G>y{28Er?^G`tj9--|TbCECusJ)&CuCR#%wX&ki27
+4?m)qH8D#kJDljnQ_m;Q%Q@YEH*V$=Owl}m)%@9Jlu7ZrSUjq`6(wJ(n6Xs86{dVF+ig`!7^HCM5H|-LP$FRX(;pB2o7Z4^k`zi
+m>_kLP7YHC&xtF!sZ)}0PGpt{4Dhz3;8ZvBO{=d;YZsE#&PvdPep7<UgmIt(barW@uNr@`sZ?^Hr_7`1Y%_Wb7T4z_2}Au}+MzJ
+X$d|GtK0(T57B|cWVhBs`-Eb5rON4%`J{;KbXlQXc;I;v0#RHmy(~Spbd4VudXz8QQ07f+$!wF*y<1Ak#ixi4xKTJmiBsx^Fbkw
+z|2XHhXfk9gy*a%?+<5~$F`8uL)x69WEVgsxWvaq)CG%zs?3@Ve3`W9V43g05fJ&D0#2x_Epz|hyqfzxp>pg+-dNPweM1E;-!tc
+EZF&qW=Ffw!tkWSXv37qWpfEkR63X=yTV;!K9s_|QS-L}us9HPbbGx9lgg=GpDSk&{{(x(edf*y~wiijfIhTmuJ++N{v*TP1JcC
+=<0S0FU_;tO-fH>}fE`dda;ac9}o6+x)w!dX;X+p<Jr`qS2Uj2_Zle)3V|b?zUgn+jL$=$4jApjE*a~H>Pnu%~W~CaWs0*X|$tV
+&Nq4h#uyD5<yrh57VpUu>X9YZgD+0|@$TZH^<7L{dif&jpJ^AC#kcucBg%r$jxj^4kJ!4V$3fcq$7t$08Gmji;%Jv~dY-@e`7VQ
+ahDF5ZT8IU$`bP5tUtA+@^p4uo0`#WdIgk7I{M?|e#ylHPaC=AHsJR>>Za*k6(I}sHda!ZNg2@V<Ht2RiU(DON>OvV?EyXfCcC|
+HwI`%GA#SIr)sW}9Kbs8-#zo?$Ftc}y^RfabP+FT3^($cf&XweuVkQOIHc-_L0;xLG9QUn&H4tqQ+JRvKcUL5&SEApUMUKxJc8s
+A#I-0U^H?qjs*H!LaP&gY!zv%)}wwcAhk8zn`fm`Xb|x~Ahyba6(VwJ63_c_XPEmbhm)6QVC4us)Q82DGj+^^bd)N0QMhh^DN~q
+t;!SnU_sndbj<%7c+^BdBS%ue>h6JDKGE-A|iQM9#cFj4~8=b%4qE|=D}&R0wonj4%dHq<bi#XDuTcJa7ai3LB*A32l3%Ri3e1*
+paIR$RM?5bDC=nI0~U;!w@02TO^qZ{>G^P(D&B^;?p_=i#7bl9p@XV>+7BbGqje=X4*A<pTW?^9_QDs_jiZKt1+8#H;{g6I>GMM
+41@?K&EU3}(M^eTgDfOb=nn%m|Ja^(!A|+5At~Y|phoLa`VUjVAAu6uyU`AK`<rAhAseps^-#kFwS(<v7SSKyAl`=~m6|YhfQ@f
+B>mdH&7-)qBaS%OU=<pq#h#j9rtAsA&5_c+J-vMh3fJw)Zj+sIPrCnA0V$3a$piI#j?CQHe!&M^Oavb61MWgyFT!#cC{^ra(9Ps
+6_DvgEZal_yJdUZBw|QNLz{1+pye-(p!-Q4Pac7PwfJ1{cjzmoJ{BwqL8ypk#fld0<NS8Lqw0bKw|Ek*7K26Y>=nEQDjs$~g6W>
+XQdYbo?<FKBZl_NIPGrp2JsEoG<=yYMkU173bsEirx35+7qwnxR8gGt^NwYY8$vj7)yj@iLfjYmL<ZnL|B#x%MxK(A}mXUWr?sX
+5tb#wvP4*x2+I;-St2Y;gk_1aED@F^!m>nImI%udVOb(9qiL`#5tb#wmY=kE*Vb`yW}6<-24=z-{e(mE0Zzv@h~u<=C4fWyOo2m
+%O{g9k7YZLxhVw*DEmV`bq7m?#WtF}pYlkI}nd2_Zjk9lb%G<y`;8OEVsz++Oq_^|p^jp$6Sln@yFium){j!^veNFaORn+;{G7m
+pZ57)!>a6Q~I!NDzR#xs5Wo{0=E!!ws%3p(8!oHo618L#MlqA=I_`pPtOSQ%!<8H})kZIruU3Mn6GfirwEj%39PC~M1Az@OOC5x
+Al?Mx&Y9^32`8v5m0g$yWJjyL=q)*LYc9O_0J2TO~X!OJ{#xYTR%;qWLR}>nQvLc^N3ldtKr8jEi8=ABfa~@Li5Kl}b}ZP+s*fv
+N7a1FtgE$Vvg2IaARJL7o?qlK$hTSW;DMP-iN4}a07}y^;}8dXW_-LlnVYs))shlb2~Z+hdU9JQ8pnI(`_3CgQ&E~f^Tu>{khEQ
+gT^z2@~rGJ<CO<Nz#!_Eg=3kgd{s`;n=KTu5~#D~?(%WndDu+Ki$gJ>^woDl+&#0Zs!;6RkTf$cVM6nW&040kyqGBil3jqCK%8=
+cTcDO7hR0;<ErO$oIFf{;#%d@kuYkpHgpy_4eu?(fUc<dqd8zi^9yN8$4nE*a+e>ekR3psE>H#8qxD^IxE`=jFc%&*7$8oJdisy
+@4uoRrRwT|JGA+755@7oDie>kZaZv=h}PKPQCRGMJ|@3sApR%1ORwWY9EmdqI36oPdkQ_L%nF$sp#$j<;F%as$!OVT!~3Vuwd#D
+ZdvD&z_C`_eN6(v0aQRNk6sGE8MkK|MGQmgi7oINRx_@z9KbwR-*|Avg*!esVvfk3hRB2KU4nk28b#Gp!c@&W0%rBAMceyR9BgQ
+!jPH|FV}>?9^@l-(?lIZ}|`6+g;w@x7&Kv?fb@V=bI|8+w-m4^E}o6yr-2|zIeb_lySAJ)`PAmmbOI0p)6_ZpPwl+k#LrP`yjZu
+iQ`aYEc23xCkqGIwkUgoW5Q-okx96)$Y#g@nuLSQX%I&v#WWl+lF0Jmu3Ri-Mi?BZsa4F(+0N9_Mva4^eiskQR&WH>l34OA<>&5
+NzTAbQB+pygeeEh=-e!=uRFQVk#7!!xofoIy(#C-bj=;qnrz*xgw;1y%abBj)^W=3SaUJSCX}kX5PJ6g#c*h?ned1c1t%BkhN6Q
+15V*~q$%#a*{=K@n+zbplLY70!(GN4?NeM#M%hWfWCsW|G#b(?R=moHtydZg~J>~<HGIjjuveMuZEf`dzWE9y%%fPf%}a>VAi29
+uA4LkkSxo8TfJU;!M`7lJ(19;Y=NOpbh{amOU#%`YnV<X9?X4<ZSLgwF{$rbBH+874S^2-*oa!;TS0W*FcjOQ<gw;AI^zrM^u|$
+QtNvvN#UyQL=>A;o8nCu1`ws<F1XB?w(Up*VARC*GpX|yR9!-QS^W0%}r?ofUzVL2i^!mV?=7mD<mijAOC?cS4kEVM_{oL#3e14
+f$Uwdm(HI98N~E+WeGB}!uuY1b(ynr+DX40n8ali1;s}CmCApDa0f~>E{U~3N3M<VQ*bzNG%+Lf2R&x$ss*hH1Sd9k-{t~Up;!l
+&V>Fa?cBdw+Rw6u3H~}en#}nPRd20$+%j7uVUgM_lI-H;rCp4)R$9}<cm>@0}BF(1_gU;|-Ibo2MKHLa{5&>PAiP2EfHTx)MF`S
+u1k{!ZhNGxDXKZhp9=~}#{pEyff9gq!$rQmpyNNxyLSPCvdWNFMF5owwI2SwWc0U?of=X<}%hL^rqWXqr5BeG4z?-uEz>?aO8Pb
+as3G7qzhJKseH615jK93(11Kb|>>%9Dh(ahWepX_Bz!xjPW_G)b6^%fb;<lZ2JHEE<kANtofwO^EF(lY}9qeA?A%)=Pc5Kkv4@o
+`p@49ekhf_m}r`V=sByIZ=)5j_&Tl5t52a5gDViY2czF6Bu$DxUk63<(?N85E;2I^x}LX3%c!?$ilajMnqQ8o5Q6nqhZx1EA!~(
+vswX_W5ec{`7Fu)Kw$`+7|t7&JV{vdet{+3L->W+xJbP8Bw-~k9(+AXn8qbVa!(Ql&jpqC{IH!aks()P5gmLFw={9JEwaJI_QeJ
+l(?1LJV&)>gj|gl8y06eo%Qv+isqK>5&b@KEeBtV92r!tDsD!5~uqdurINSqJ5y4^9x5A0Xt-0Y$N5zxyKU@MkcqGl$sK#U&aKH
++0JbH}DW~Nsr{p&`FG0Jbht&W+h`d{A;$w-pQ)J7`jeR4(7D#M3fa}6)`S7Z%WF9UAeBn5$z%7D?4ktbXAa0NRx_4comGArx{!1
+&B>r_alNld{1pP&dxxvh0t>IB4t^sE+Rk<Bz9})3?vObmCg)dZxpd#PljX+?$2dK}>?r8BGih^baZVC7nTX9an`AGA6En!63H@;
+TkyuE5zu24QO#N>_fzkn*#N0mf#=YxlU+3)ioa;kJ$lec_}#L>+9i`G7j$HX;R#;<sK(o#~0TLEJdC~hw7NTDx@|I;S9{RQZ%fl
+@PeJ{*j8Sg)G%QpL-}x+YrX>%nq4c3leiN3>w!3+zQomlCFGlii{+~l>yg?nwRR?fb~gPcqWxBl14hH+N~Vpg^l_R#?%$g8eCdZ
+{wSEOa(6wNd8-()WYDe!pe6i|VdlZjER0I|xnb(g8=*NJ?Pz!>;yyYubE9Si9FF{IM+i*B1a^`_*9Gbtte!wfS#2E@eKQ2?EvLe
+fBIBUbi6$W}Qbnb|A*gNtju9mUQ%-FyQ+XA<yYO8P@^Yy9Z(2z^xWEf{CLO@)`J(sx(>HoRTHLnKq;-CTb@B?u^9K=^OJ7px!^T
+yZ~dPF0XH%#B!JpM{#il<!o%V=nKVV`T?S}rcUm-=)s-fe%=9<M>)Qn%Zs+x85-)VI{L>{;&leVi<wuKRtL0lY(){t3#XMDI3v#
+NHop7-lp9mnzSV^ZB*J+Qp}z^Ek@%cyX3@KAu!RC8<*VnN+IZlT7uGO31s|o}~I)$yC3rNZvNtVe0;hCO$u;NPN!7x=8!4rguAa
+!&=WR>jWo=6?C!fFkgrfNd8C@aHJ;PmoF9hq9XcKkHmIKZRf;(OWJ2kk+#2QY3Bfza$b-k?Oc&!SCtD(fpM8=nadK-J*o0ABtoh
+^SAx*ChB{^+mdP|+SZE~;&hVh`4B|4WM;P!FIH4v#i7tBjg36h{76yVOIPVIEteb797RMm&uqN#gMVO0v{ZX;Xz)A(Cn=pU0>#u
+S7CwWB}`WiAKvUXEx9JC13B>$aBA{zQn6W13)MT3)tsR9%*YpRAZh6cK+OK?;aSSeP+p+6z&xdfC5TSV&8%9<?%hP=YoW9YjHE`
+Ml2Q05Dcj-uKR>2}Hgfv{UuyA-0TeUl)%#yLU|4Xc4l90Q<aQ1|?monH+H`Zs2lEFqhs?EM-J1%e<YScvZsD*~dTyok>Hnz$gSt
+OwMOMfe!Am?%t1ATTLOLZ$C_-){PiZu7I&-10c{K29oiw%*xr9=XsUMjac5aly5BZBQOJxIAMXl9*QkoppgHF`TpU=|x7x$hM;d
+`U%W9D;ba?`xsFe=jW{$s)zO>)-`eFTZEW`7BPI_tS^2$-R7fsyUpL8X1%*9;O$%A{%UTk*tjpl--h)xRy^IHdPs|E#?y7%S(@C
+#;sB(}NyFJ9ghn#PY_n*-q-c=@T#<LUVf^jqSw^DwB#0DoKIFw?N$w?E(}@<t7{NBI5$)kzdfN&YzCW_$h3!j9Ttpux%adLBIUU
+?$I$TiXo57csnr~`7Qrji9om2a5amPV#9xWM8>W2$@HfTDgOj5_j7(zO#3I{Of1|L5l1rB`(lyVp>Aws*7NTR=!xeS|hku(lq7(
+$Br$Cb4FQD`C$nkV1(-kUDDJXiU6b1!D<o41A3INc{&o^=LA9KmKY^3cr%arOy6|63uf=nwn@-{+!6OT|oHW&gt8v<THD_5XmA<
+uEZXz;ObmI<M9gzyYJ5QH<$dz*C9FY=z4YkXXS%OK&L|REru*yrLR;X-U)BrE#F8iU8R&;D`zwO>>+?Tt4E%7bEp{@yct|!++*P
+wyX?F8O)a|gHwdl;K^Qhsf0MEVO4?RAdkm50&{>;Ji#&tjU#!I`3`4GD}l`&m&ThzNVJS}Jl`<9vMg}W28NET<^BM->P38KgfXW
+{n*L13F~;w>ZQ;1kK)kJI+RxRpdTZ|!?fA(J`!bJz3TS14_SNW^XaFaqiF}-ZqlJSB_m>YiR_i!z8qZ98XQtyjV{_GUVBd(%rsb
+6r2qX1U4C$=Pr$5vEA@DoU%~A*9t=h$iD8>N_#`3{o3YJHz<q`e;a=f5xD%4kV=}}WHAdSOc90P<&yqkhw7_D3XaKmCQ3OaMUQ#
+sZ1jB*+_lB7C@xXTx*W+92OZ>cGM0BB}pp1TN%V+1YhDaLjdUKlhy)!Q#<Ug5`8Ruz7n#1LvGI5}ZKj%=zIb{=cL<lv-6ySR+)O
+Z!Aglm=5t!RHjriUj&62I`2o`K7+_j;l9yMD=(SJ&p>Kgqncaa}swx#3PMGdNeP1>rI=`zwHAml_TmRYXkx0c{y7Z!cg#(OFMWW
+rOgK7N>4)j+YmMp){Vw{xR_=UT#;|12Wh)wupadq=bH%T=onYKh)9En+Bvn~s&SAO%SEM)tHg0?qHEH431R20Skk<tSyF}H6z(?
+r;0XJS$nmm=TSA;|nP_k^JLythM9*b#JZ@KyxD>m3zoM$!&&$+&Q|po1E~)Lj*!|WU_e&L5yX&_gv=MQ+hwI^bxE^j<<9ccN;`3
+dCI8#0T-K7|3wC9hroY`L?S7TP$`9ORP(6?3rRY9GRFLDeu5ndcv^a^d|tuKF_I8MR98}pQ?yC&R)L+!Cv#}oKMnRgv$^3*k;wL
+dIenWrf}EAwVHPUlIjT5?i|WEHNKP1zivoYgv=0$0z|YE11VQsVL>j14PR850Yp!d3BM-0P6RrP(LScpS>$+i!mIXkI;ZSN0(e+
+r{T+ShZ`_&eZ;(yz<3^qo~FK!D-PTU(l*K7`nDR915%fW2RK)xGLUbSv^nuu02kPo;^k0WuEPEUwz-eFi*!kD$A4AzSEwUW!_ev
+?s;zH6mtFRh6dKF?p%jV-lZl%=nxgn-;Ns;Vf|Lc-*u$~L|noMyZE`%acYH<Z54>HY@6-hmhDZ%<iETVVIjkgDwL=v^oy~w;Wo}
+AQd3vgIWCx6SPRz@S@K}FI5U_-m<y*#{iwbu;|^T)CS2wTRj1yr+K*7nkqj0)?!lG7OfSBf2PcZ0kje&0Y+U7|qO|KU`e!$;stB
+Xto8zfRy<O1p&)qJI)y|3imNpI&$5q-mO&s^B^QfGd?%xgNV==#LzuT%#c)$3q7nb686K8^S7m7+L?1iYQ?Bd{)l}TS%zk+1Dfo
+pEWY59K*M_alzSb=F1SH4|s-Uax_HF4$Jl{8o(g}y8=aMs(4hr_siI!s?9-{S46RfG<3*udf2)ZP!3uL@k_?N+Oo@*;7ygvPbbo
+$c|EIip1{@p&fom=pYZJf+qnwOvx%d9nJ9#mB*7jH_iho)hO~*Vm0?c?GQEu?`!dQqAeD;y9^iO%#`beMCaO;C3ssF3J<>@*KE!
+9C3pS>s2gyBqC2b<rTBGn!bpu{;sV<HVp^js=t&Sh+cA0oB0-99JoN+GQ1A-wN)kwm!5CD9;xk;+RjVfZwcd|3*&FOnMbMfJayg
+htV2Bw-kZeRlbG7POvqOi(JSLSSw`HSG`^;lWbv@+S>|Mfa{4!Bk+VjjpJTBL01b@73cUu2@pu*1uFdJuri0IG3jd_UeeDCkV=r
+~d{%UEYqzfCvOio!C%FG}m;Q-F8<fw-@#{N7><&XkF(tW#FxDKd}Oq{su0~>1F|IHce9bi1GMTn9aC$5kV&0t0l;>bZoM|d;lQC
+lFaJ)|A03d7sCLTQPtaXwR-aLjY=(th)H+y|HGQ}erer_^pMF5BlpxH)Mq<~(bwPTS3oP0)ITC~&f<!SdstlCB6-wGl#{;)>>HR
+a3P)sK_}7nkd`oD3U3+-B}J4W#e$+gW*s@?hV6$A8_-8ji_#TC1X$6ut{9~VZ59@_g9p(<o8jDaZ9_f#HXa*{dwQ)3YHbmG3%v1
+r8=R0ZRXUx5_-5Eu7~U4mNhQbkWnS`kg`OaO2vspToO<Rw@i(Dor+85Qx&Q9iLpa<E8wVSKTvTs*r(i(pF=fHT-t(msMARK>=Gv
+B8^O^Mq<`Y=;*{u!*BZ)KrtM>8+J09i?u!%m&x!kNnTC^z`}V~Bed5itT#S2Sfwov8dN!=#0_P|j7dnSlIFa!XAEU;};+3Cqjg#
+VLfra+toK>$9?Z;W>?w~f#UFEiuROm3uP+g&4xsN1z*z5KyUb&Lp&O(YL9CTYyuUz#<ga==9sf1ERRMH)L{%)sk$2D5s<MJ%Yxv
+U#Jy~+1c+Vl^#gG7f3CR~-YhZdC*T6Ak%hOiQ6&rtk;6!P@bO#?7MU5PD-Hi#yRL5m`7XUa8&NX37uKSpL6ZFpqLh90f0^}rh1m
+>Wa^)|NV|q*5w^p%gk`T`FPkZ=8LE8dcym$QVv&<&H4{id?kZ*R;kIaK7^8?SQ1Bg3zp}ui=x?zd5#x%nbK3ObrZchcH^mg9`-B
+{mwO`6mFa)Zb#tOpy&?}Nue#El{HT@Hh@B5RsU+`b6!45HRmY@rcMYE&YI%|3Jy5RtD8GCoyl<7gNtswS>U?5g~l9NM@4h^n4zN
+bPR|M=X~Y$eK54%wX;>&JaBdZIg~Qr}aSW+vfJn!$-quuO#sJHsRoBCa>q|!5hjQQZ8*Dilaufj%RVKXoidra0zs6kRbtl@TQsy
+t7u5mt~fVGKoe|?c!4EdSxcVM9vMv<Q>5!Rd6yF3K-JLgpQDvWT|!!16}tTZex&(K^&aKQGSPhL)fxO^ty|14i9gE(O#6z7Xy5G
+M;ua@kEBm{Ub?Iwo_Dq~UgfnS=8u+<ss)iNsqZ)*t$EE!rP6b-XY%Md{6trHSkN#S56{*N=9bR*&BDt$gXtY<{(T_<?0w{tv5d{
+xr_EGNc%?OSayu<KP{Av}wLu!x<PsGEM2l<)0~Ioi8%V12{Y%;!`&h_WLzlAx@9|d?O-#IDOpIeP;=5=1Vh6{~|IEj!{`Vz4~zZ
+Uv-?P9!nip`MY@PA%gYIfwnw<`_(hHhK#%43jG7+%sUP$fyzG)fG0Dn#L0wl3Y1z2<GwLLobw2e>5RMPQT+fW;n~)B4}GChqH93
+Bqm<|xOL%G~iE(s#xTT9L^tW#&&VJ|w<yk7+@V!B)5SHP4hzb|h4^^7u2(GBHOw>2^aBmqL!yy=tm#&b17e{C$4w2qF#DpRpIw4
+V^+G^444V52Sn(q@5%)g{!FE^ahDKu*V-9jzX%9=fDQ)uP}wuIL1LK@y1%tAJZ<(pblg$jpOT&NZh93(LGUvr<FIc#i;urCoHLL
+KDyF72*L5Qp`S3Nynv46FJj0IPM0w`h$n_KySQ90zuufpJyAJoCilnKbT;qEQ)~N7cL(p?S%DMX%#n+PXpGOU7d9<(DIiPo6|bj
+qxf|U<#ZuV(lP6F&-e+F8$Xt%{0P!2+28moS^TC<N;Jx;2`dUTOvmv5>3mYX+GRQB-F*L3)Ik4q$zgG!~07(wwpt+Q=-7jSfbg^
+sb&oD6%c_8xX1O)lD{UzaFavfyiLe~mxt*K8ydLP=Gt(c;vFmZ_pv5p#;XYGX_bnX0$GSiP@d8)4PMcNhK3eg$mp918pu|A0l+v
+BoQFqh)n<tk`z<&BK@ph&IXNtG`UT~V<0Qr^$VwbW3eUgjxQ7J~4z6*a-^HO<=+W>;pHTE?n(ae>r-I@AQh7g!c_B{d%S>f`#En
+GDYN(3mpe5o=Eu=fS^kgBf(#krY71iY?)dplCdAcIpoK2kNQ^ko$hmkS535uE-#0hHZTN$dG+Tdz|O^5OX_L^ntRb1UM{h8?x{7
+#PK$OUfXL2bCstLk6)Tdy>gu^iNfmcvB90QpE)z_aq?sSC{ED%F&T^Gt`zQAH<n({pfhXkQp{Q&nD8wlT_zmZ*jF<`Bx!#yNt1m
+ulGB_b@micgE$kPz=|3%9_Y}7A5UNE9>Tj()%HrxnhCZf0i*ulwG&1He0arW=mwZK`{b&t@6h9r;#s=fO<hpIFeSgH2%^9S0(7g
+oxS1AU<noMJ^$pCw8VTUo@7UiqRkLe)MbyvMZ^8B_J(!Kfli226N4a=oo)1HF?n!99#Z`duzKWj(SRc2`H4=Eg%hMZfFDFcGR#h
+__J+G21s{p09=K?<D0rN9MlG8o((r>^7UQ5d16PoBBtKT<KQd^w0ka-r=%DdS0El`Uw5-B_At4;f6RZ*7uVo%13a{Q~zKsi(aw0
+Gq@<)USYQ_H{E5E!sz=YJi2zVzZ%0q$>Fe0TSVv$(lNH_9LuLsrgXtW+62u^5ASl^bqS4Xv@EW&rqK$=bd=QY3u{*7e1>|W}nWs
+$7yLIS0G9OEVO^O{3D2xKf41xsEa-j40C6V{935f^w4NX&ga!&snTR}gbE*N2<fwx_TcNZro#LcTB8skdW$bNB$3cR!4`TS{%`R
+R5H2#~tZ0U9BkhgT1sg_;XU%)8#$RPj4k&v6DT-GFmri5pG`W9<GP$;d;1bg6sBku-nh`tjnnnJbWzCpB<fggYAcJ2-Enn2Z|(8
+M3`4GPLVR?<lINAn&T7~5^1)<0m>hHCC^cNY)d~uguY8u60Z51@e106semIf93xo#Siay=hHlg>Tn|PtK2x+^3~8!jGJ$Ou%joD
+g2a_s<?@5_Q+{c&E&3nmi&$n*#7k4`z<kCvT!UfiF;e&{#nNnF+_~(OPZ1X#u3GkN9&^;X_qN$z3eH{YRW%_=d=CXy-#*D0)srJ
+{`hLf2@2YEc4G+gMpc_vUDK?<20z+|wQH_k(*8O6aiMu34SIPbbjm=#u@OmYZ$$l5S)#AnbD8kZ@7<rGdYcbT`cF$I8U7|nc^E?
+gRuQq40ZJUGEKQsD3^&Vw_J!wM@QPfv3l))6U_fIP!H641Oe(+jT@ULF8Zgvo;tW^QY&s<E**V%l6`fGqa76=;|isDm}aU_50}J
+u>vLk5{50&)dMwk)0*&8W@*JxKvem-?(>rS9Nbr>cc)ZO(_F@sWO2rA0t}CfkIn^#-5K<K=4UH1?>(_=PRQ5Cf5UL2OYUO6kn7&
+-d<MsF1_Sg6}1yJ?yZ5~DSyGV?X~V?bVR|Y6zu*>9Kz758R$!M8O3k>fGNbm7F*(H$cB>{Rvb-EDDuw;+9AOMfuSc7QlWwYqC(4
+U)4dGx#(WJdN1&YyLl&+4J;4nLlEzV5v0gF|rGRxr8y`Bo7{KUIY1&cX0%Gk5ux9TK^#7${FMP#$zEtRgWemHyHrX!ko20B5jJO
+UHs!<FrDxnzpWMn!>u*3}?8c`OH7GdZb6hyv8gGSi5<o_zzE|$El0zyULnuDL2{($yjT(>_w>0p1VU5+s#lhwcQw?Ys8d_Mz&Ae
+R9h3E#(ktkh-09>~j0xUMl;S%aOD&{nHd=mImdXh2^PZK0;uCpcS}&Ib1t90S@@34G4D{+Q@8XJ{#&>49X%5!OXiA5-nTD9mp&M
+xkwllDPZ8wS{VnRAGK|Q$~iiVwxBZK8C@?jG|ZX4$W^SSmmTcbeMAV3ee@(_0SHI(h%Hn?U(?c;3Uw$v9LHf%z+2q7FkhHWy&w~
+9D|S>7~7;)51}V3#KJASM@{u~RA(4d{(7K?7K_(I7;h?nJ<M-~Zp7_+sCYe;qaMVnNAKQrIZNHX2Wx(fA}^D<r+3TKFsA=UpjVY
+dwJ|s~`Ue+|62s#v(Q;e{aFyy66<N%--gKK76vT_}dUWHyvA4fkzEba`7BPVFt?1_cZpZ&1NN!21U&O34r14360>WN4x_;%GTHr
+L2(c_jh(3m)blik5li}yCN4(n)*2@5tDwJq^_)d$N)uf1bdcogD>FjLi^_Fui^)_#@Vyc9NI3_Qxij4?gjQpDLIrwUvw9+knx_h
+E=jxSt7J9CzD3EH&TMdZe~XYCHGF>GFlMRl;>1pgI#q57)!>a6R0z#=#b=VOmu8YiAgN1-Gh|2@C30aj`431Pmhb8nrqCjS)Z*Y
+}wq78yL`TYq-uE;>DmfwpMLmo&W=z9j&jIhV$I81aVD&ZVAaV6tc+M##woq2p9I(N?e&|Wv5fT1zJ~LYFC-C3T}Y3{4U~@Xy$3z
+4w<}leOq~wX5JJv=j}YL_!Xw!K==eN1aX@rm3jN}wDT@PHi=L;Z3s~zb#Mt13eRohXvqF5Dc`huRP91Y(JqebSG$j$ecS9eO}g*
+yH)|ZQ+IUyBKC$zx-fQJu&$IdEBJbL`uj>|xH6H5o$XPkK*l_3R$h%(8wqCQj9FRz7I@Tda-b#~!My}#3rDxEE*HUu&MH*qn#kL
+Pv!c<8a>dzAh6J;4Xy)Cj729Y~pHE{#2JWZ4qXWn+6rR7OWWF^cpOljxc%(DX4^0xAnEvuJOq%%)P-tIgdd3*9~=k3XJv2cm`Ce
+|aZT@u?lvELHMLE5-V9H;5yK5ZVw<|Rp*zE$3->qg2t<Yc7v*|W+tq(o+x#JGnEGC^L7Olh1UV@O&0O@@)u@~{jcWz7}SU!%Gsp
+T9=D<=)xiaWW)V<$1n<a^XO7C!e4;BX{8HuC^GehPQE8q`Ffs7ox_)Rm1TJuE;8uFMge;)I(HxCbf&VogMw=*2_1?flq&5A6I@o
+e-g^zWDKQo{?ga)7yPBK%VQ}KCnQVrD}Sr`ho-sx6o?3t7LJj@TW#323bdAzB5<I|8wrD|p=A~9?5Rf@6`3@iF;ZrNxg~;EO7&0
+%pmQ6{Fepil=Y&({5mz_Xb_v9NcLV1;8#E&VdT>pnY?<{9mzr-<JyP4ns08BeoZ4@C9H?R(!1l*8vM8S9FfwL_r#2cIr^xRuMEK
+xM4dWJzSaYP#BfULkZ24IxvbR#wW-j)>9voGUmreT@<lhH10w@l^4<z&2(<spTVeBZPg7!2No&AI)O~W0Bqow{o?vH8y3HxbEjf
+?Ry<Qsm(sR&S-4QrNwgZg$8my~Z}J-qFb+Rmx{*0|0DTi_hWV}vyM$G{23SQv+5&`Bbl;bz55+1ov7m6nR4^kGD*2nq%j1@r9y(
+s&{2VIBZNj2jH-0EXWXRo5pDZUM9<Fj#pC?~xQ@JHu&=3$S$OK3txiFud~lY+_snaL9NsFqF3!2e%L4g$QQkfD-{+UVQM9fEW?J
+SoacIMSzBcfun=Bd`g?ALn$TRnD`o6A#Es>4~_NxKE$#-0Z<n0U_B0aWW>P96;bgKXj~`W-ih^6pZvg=m}iUwJ8(**AH3fRC%g`
+&Xl=;}^@ocwWWMNYL;ShJX0Y(uAOWV&G)@8DwEgsC%$r_*RJd{Ne0fT?zKm(WYBiK=J?F58!s7Fi^k(3jWB=zc=an)_G;0Ebm;f
+POVVdAqll+FFdX-GT@ZbuT&JYHNa<z~=A(WU2`Vn7-!ga0HB!*Na@o}VtHV?BuPMWIoH7omb^q<72Q9y)Y2kq9Or1a<Lmk8}3b#
+R?pbZ;e!&er~i82<$u*s}LDZx)|(%N(@zvaW}%)Gf4nY3WAwOMS3l=y_DUL_!VZhM?5E$uuOZ(B>t`DZj^9NzY;Jz{=b$4UqO+v
+Q$IWOIj;GX2eWjFq5Mxwe>EP55u`-`hSe<hA(vuv=Dg7s#9xGDELBIQdU|GSdD2Zu2{`_$1b042>YcapIY0Z*2^V1;PFJgJm;yn
+G$c<1x@pM0IG&1&A=`JjA-==>6cGU$L57Q+g>V>xi$s8Um%!qs#1D8GE6fYT6@lZyGKe%dE_gWa0$01EcAREh`MM50?RvP6Mn$`
+bFf7xTF}!GJ?>WoVk40cv(Gp=)iNo;kNq%x7<*^rkjwT5!a4Ea~6k&+#ZXm?SC8KuOZuoz+D6UBf%aViza41Y=5ge-v^WkvOS6K
+wt7Uski!Z4OzrHA(lQ`Kz-Z-;lF#ixpttp^7TZ_DZ(hQb%3-fxZaYr%Lvvri|rZqiey5N4fXoQ(lxG%9O<%UZ$;oKsj)vI-X!rs
+Mw_VHm^EEevp_Fwm7Lw=kg{{(0H39${MlZnZxzg|+ne+**Kfd^m*F{jCtyE?EnwyuzCCyPYL#<GjLZxPUMl#{<GDTv%9%iwNuS8
+hF!U^YUmWw-{+zsRfY<Fd74D7?UxH%m54%jW;0|U0#O_<3$Ivm93Ya;z96pT>u%#*R*(~=@}N^1XgF^c0s+AOlrX74vE5wanScT
+E=$P2;kScYK~jW#gSP*6a)Gqoby<MWrola&tT}V!f$`dH`xB9gtU*HpK0Kmk<pj1q0=y(KcXL!{a7&#*^mJ<Fn!g26j%^i){xUC
+udO`;HJ+QN}?OLEP9N(t3Tr+?b%#(10pulyCIkVC?33Fw{j@F9;auJ2k68tMPad3?i)9?<9s$tPC2Z~$M;tHK}%}&SoJT+%OCG8
+%ecD4ejCDFl&x(t`H0;RQH#OnrR!O+yrHSN$4%D$O!<jZQrGlk1^vmT~hG*7e@$-L1n(9YPqb%BPrSyaTSRlhO&8l=&0<v2i+ou
+absae(8Bi`uy2#kdmHxC)F@UK^+GaZk;-w`PrZ9%VR>n)A}pmAv_7&pdA#uqCe>v2{o#+dU-PN2p{wie!5Wm28)hY`>wB?L3n0K
+~%EcNGeVx+RgQFZwgK&oR7jVk%qEx5eu_4RDp}aL>dZlDKL?SN-(4=&QS!HSLEpg1_!FmbK7z87&;;qICvZqCk`JXLgTpM3K!Mg
+e`$}&j6E;%p=;HIuuU~fdjXDlA&wb(Tk{b^O3udq+1hVm`3m<cBi<%`E4%=Ji(P0XQ;Bn~B~l6G0fn!cjD5IF-|BJ3>*b@Z@@X9
+{Gn*CNCDhczY~*!qDgI}6aHvnwcT?uM3k4S$tNa^KycWVuf8cj$1~|iZS9G_|tLk6)8z0668y;gChgC0e`V<Urlrc86ybPcC$TX
+>cVKsyu`a~E?bfK(UWKBOS@Gg!T`uKn~NseQj3iyZmjRgb_H>S53u*dL`?g@+gj}=|w;8LgPQ%|{Ot09bgq|utEBe3*3<(V5dm{
+kRvuTvne2+?SuX+(yK%Q8>yjfRdEV21ZLNG1qF3xW|Khp0#~@mYF|$Z4d9VAz&$Du?qOO#tG>B#$%RBdagZmPDSESzC`FHQRCR9
+evl)#xY^LDsvNQUbgdPRlcHRY8Oo$tI8+9=R=RoYRPrTlft@@ujLGrp`1{#I$Ag5wN?PjMf1&k$Z_iioo5!%l+Qd%L>*^kZQ8lW
+G_%YEphTratKTxb*`wu+dS>gMtbCzOm?&vOK_zZ=ywx9B{wM%DP(%WYwbh|kyXa>I<J!kE7if=<T07^>g3OB?JGeHCYW;@#g8Y9
+5Ca=6U+8W~^Uxgt@O~)((<0?OK!xNA;hJo(+`Z&$NqO}>pr0NelDh56zx;2k{^PHv3a}|#CvH0uI+l{Zj%W+2Cq2{CUCQ6U^)(1
+Z4b)Mwo9tPI+7G6L2CXOv%xYT;2w~OuR9ElTRnRbQx&9aAEvbfE?`0Ty3I6T{qF)hOb-3rLU67F$y1ar=U_m`BC^8P)1wOR5K1g
+=1fOf`-q;X*m%jYnJ}_|n;|3h_$RIMdql8k3%T3fH_7^T<OWY?<^eGppCQWrR|R^6|!-GGdH+=C;?X#+0;wS*gbdzs&gCSsF@Fn
+pPS@Rf0&=+^Fv1D9JLy5^4dsgc1@ogi-O*p~Xz3gsj4`1Q-AXOT&e0QtG3FH7Uh~Yhtp+AfTa)3s?+@xFWPsDB}_)12timI3v)V
+v4RMYRZt~g#vra1eF<F{o!K_rpxha=mOm76Z2Q{cJOY`+y~;KI-FL#S`Z|>CsgduT6EZoHUJ6RbVTq%_KOMH&G0H#+I8=hBF$;z
+y(%Rj(A4qu;uJ&{d%40RUm{8j#)q_{NGZrYE9aAP?^jjMk0j7ZN#+B)vdwOYU*rgS|N5;3y9~FRE6UlG}HN*I!ok$(W90&GHJ9^
+nT;f^PtCE{e4<wbB=`E+;U1Vd5+c)<d=43*FYV+m?Dd^lNZ<^_hw3(3Q%fq3H_kcTY63cMwPIBmUC1Qhhu7d7qGaPrElnF9IcWr
+gveh6mbDV0|%aGz;MHk{-&H4^S1TM}}rqqA=A8jsu~4S~qh5S8f-xE{?yxkNebl8JOp(>&6oCU-_SJ4P2sr$iFi%pO>eEaQPTdz
+@bT>78%S}llWm6%1AwE;TP-on$}(faf7m=7P=;>{gG;?C6erdlKU-5G2NY%s#NGUUq&C|ZO7vab%9@?+xnbt*Q49_2EBdu@|B#2
+@}&8Jk)9Lu_b4yse}r^Vz?T(uOwy64<NhE7o&V$E0`-a=0p_3TO$H4DjkypqQZ=gBbX(7~yp~^oyOA|F42#ZR_i?#-4cL0InD>L
+d)HlDoUh11aV(N2ial^Ux(vqca@9TQ|gXPN}sh9dT{+5;Bb}#kKPq^DWy}iKceM`L+=gmo}>s7b)7Twm<tSI}_rOqGQOG_p7R_w
+l=x0cwhFLifTkatJ6$-sERFwlw&Z>P1c1~vpi-w047DY!6#`@tX%E+d$}@aqaLCEwI~B)5yVom1ygxB16=nwGxpcYCSpDXsB2P_
+D<fNn8-6h=>8<ZWQl5c_dGq!7yLLd2^*B6{%RpM8|g~@!D#AdqiGdTd+6CYa9~@3zm!)j|uQ304v&fOKU&FURn|P+k2^Z4t-P4p
+*_vqik<v^q{M%2Tw!q3idI0qIA-Ha3|tS67VIH3h-1k(Y61X+aTG{C1pX7p5mMkpOdiDx0O7=GRvjI{T+1Vtz?K!hp}k?q-{ZvL
+juShN>hE~#0R#@({7~ck_0TlXRG+Vc?Ob>WhVw-lKQOqAj00uH3+&naxV+s8b{Hk1<GEOj-v;y2kL&V<N?~9bJH-Po{*X4fhQ=*
+xzvI9m%Q_F@@P(%QDF1ZeK$6s9wHY+5^+7`(Xj9O42n<7+Po4zElj?LqnG?r>;Sm{@kW`Fo%PA)gSt>!}gTKHMmb-D-Jy4Gf<Dd
+j_tnly+;5409u^Rbsj228*_`7O}R(-1gIVeuLaPSwaSfIeO*xeu8M2|6Q4^<Yg)gOu>vlNm_apczYj009Q305h9BPbDDBrpyn*M
+yx^Pa6Mth5@L@m9($O+VXIA;3$mG512>p`H?s;)8=`Xx5YJ;qs^U4nDm_&dbl30hwI^%1+Kn_@?VGaa6Q}-<5)a?fWf8tlQ6+k<
+@InY7S3MbyuMZ$tGI+zzP0vvWMvjz6a0}0<`Sk#8X+b!ppg-*h17v63tX|S2fMsFtR&dgMJvN_shWoq%gQLe+I7sL@6UKEPmM!i
+7EeM^ZKi6ZzQT@p0SX#bHJa_VtFoHw2$a!Optc!StiC-4VhYvBv&1!z>y11$8CNr3raP+cdjouw&GPAvs-e(#*cOOqOWHzd?kBs
+Qn`C?}Q<cXxEsl(|PTy6a3=VQO$J9C{Mvf{6gdPY=E5mFQ##9hB9JFlS7FLL7npLta9OP{kjTTjG;h5EEh-!}h)<|=qiu$Uuque
+Ns(`U~R3UF1g`%zG`Vx)yo)#zqHln_SE7(pRVSOQAVH9S8T@jQz2bp7vq7IF<VQBH)8*~|5xFhUT<K~2j{%ncm|QJ>?rO4P*WfE
+k#-p&;)PsClR?Se_?-3qpicK*-6I!oVOzi7Biy^%gcx=n%X@Ra#l0Fz@`EP!U3)8afxIl&IaV;k%FpR2VpX$~PMKaFDl_hzezZ*
+?E?D%o`*juK`H4@+^7x^=r+h3oN)M^Wwr!D$V$>%4t{dnnIrD@q>QQRNGMEHd~=#Q^AgaZ{USrNt>x3321#*=yT9>McV^eYD{|-
+GI}5T8PHHmAg*xeYv3CBR`Qzp*6N|EdZ>CmgiL7{8EWUO-p*<LmO2g=Yg{Fc)3kB#pGV4`M~U+?b)KiL8>#D%?NTLbk3gn83;;b
+`57)!>aLWX@;#!ua+V$~>@njg+4rGtdnYdjp7sO@W>DC0LSX#w!#%}~Q1x2h~C$4=dBNB8}q1;7+u%^g_+9tq6Qmz4<gD$T4H()
+Cd2$h*%0i5|<#{v(D6WWYF18T0!kE=ejUptYGmv4n+E3mTK^x>IDp|u?2s7%3S5|u|WoXm7MtvF6n2}g`rz7Rwn!dIo>AXIc1r*
+uqusUkS3W0=LthgRi~Z<d8{&?eISpMp~fxFU5c-&A?s#>r)vuZZCCK_wy17mn57crgLk@`Y@9oaf8c(%Ds6preS&l<2C#WBz#%%
+MA1klJihBJR$Q95_*vXH>U`2V&o9egGjW1@xeF)g%eVX=BpR;L{GxlU{Y&IDG)+&DSWo+qQYf<pWj>vFL0d6%-<^798+6s`C6vb
+nOV%DZd`*@j=OQq$QBTO!k4ja=j#!NFtY_VzdgX_ZrD2%swj~4SZ|J&t_ZEONUSTa=WZq=;~70#Mcg&jXs6yTd@{xvRmKEp&kP=
+hS^Y-+j1j6LBiD}|_a2{D7KhqIk-A7-WpNQl&1DTn`c@7Y+7*LgAJg`ST7Bq%fu2=qu}q<!k+f=qICxhp7;#|Hwm^vaq74m&=BO
+1|F<cd7BS-;ddX7*N)-M;B%jT`h=Cvz4VDNOB;hXi04Xz#s3pw#<O=XO=<XRb9Xc;hS40Xv9TDyz%skm6TaZqF=UgpM7!q5$~8V
+;8Xw4x~F;c`z&)|7{w%DRBMm-A+UY)P|23gv!rO`ui&tq#`jQe_B$Sq9-EnysP-sUfc|;(0lTfevV2na466);;qMds5lo!zlC2H
+A1PiQu-%dWzo+lQ$e;QQ(qogDc~A9V~odnD$Jfgji_nK{mZ(|tI=)Vk0tl-hLe60!4Z%Z$DNox@#!o?;W&pJ1NK{Wn9}becXC#H
+tC1ni%8d0wL|xfuL}joxQ_!p6S29I17Y=5>HhR#4GvdI(yR`OpMy2^?9jEfQs~S><U!+cf1Z^eI6ahD7nX6%N=cnvQ^3>TaAQ04
+C3cX{9Pn^jaRbpB(mU%lbt76M|GA$$)5$^MH(j?xjC3l+dZv2mK^H6nreSxPpK0WY(l%H}5gXdCPGXzfnS>P0UU^sEeF<-_%#|M
+Y2(As~b7LT5Lcp!-#kDhqAUM!-d>Odh|*T}--!!Md-G9FxAk<L{Zr?@I`R{3aEKE&k@?Mz#a<v5Nz3}))Vz_BbZPLZ$K1^})ek3
+RpGS2)7U@@a$}j~@D?lt-)bf!7-+W*ktA;8Si^X_+s;>f?o2?NXQzK>5I8K({Ms_a*)^I9B15HY|YWsg$LKK|`MOnFdP3Go9hp3
+RV8;VHSVA-S^|9#Z^tYUz{`o(UUPWDZ#A4EG*&4TeP*3@hySkDrqHH3hTwPPA(T{={O`WHm+JXLO8CYPqHWuv_~R>!*K>Ob>?At
+`i3qf&#YYBteRe&C}_I%3m*<BOIR7RjR$emaDRt!SiWe!d3%^DnBbz3cHyyhsoGiZ6Z_n6i!lzM1zA_eX%F|7!oA&iySvS^(~HB
+~*En%K9%fhSF=qBnKeU3S#DyjE9~^4H%*(qjnz%ZTNy(tm#+4@%iw@Y2<IL<Dwc(i`M{F}PFHT#LrQs~DiN51lTE2EYg7wuvo`5
+s$%zgPL_FLLGNE}zH_W(?uxQW|^^i4$=W_=+5^ZnI^DZFC{05yYVVK}MG8y;BAPRR)@^D2mVeFDR2S?Mv~ZYi~$yUiQFta$QQl+
+;kZQ`-(+`p%6#TnJ}e-eNeKD$lTRhH(^)bGW{WkK)isB7{RT4;@=Jh|^bGde0HY8FH{F&cqF7k$M#I8)>{A=Jqt!&gQbUo8yJ{=
+0~@2t{p|Ho+c6Jv^8*Sl9V^zu|Bw#I8WSW#kH$ZA=Fn74a2)zy?OH7GwT_vv_YxzmQU%B&5D<N=5BdyT%>%U`qtd&p86Vrikls!
+ul*F`c6Tf9y}GKmb87#JL|lx2t+Y*X;JUqU>NdY}x9tFyRov!fRld}eday{<%qyj2A}$G-dMi*I!%}(5Wg;#Hv`ueQ`O#&vJ~1B
+mkfofpRVHa+;2S=ZSE6MACkY4R#8BQv`K>Ai<Vm~+jpwVURJ0!0DlDO0;#NmCily;hvXI4<4NJ0@O0%nCY4%qv%}y)Lo{Oc~eWj
+U*CBkTYc}%e*gAgQfoZYSV+bxuIjHKpMtnqAatmkfFUR>MT)P-vagNfV5wNMbErBx4?FhXdpU5H1RXzEKm!dSh3iBDL49JF^mg)
+kfE7FIg7aBs_6!b)63Sb>WP)3~@W#5qxQVS0b%YBSNCUP;0ncAM>zxo{p~O&kalQF~Fpuo^BP%*K&|J3ELA3oCIEVT)n+`c}F^F
+ej!Ms`66{`70Sy5WN|Vz(^rf1|0HHUU^(|+m}@A1L5OPS%b1RVO+JahK=#8eS8pS5h`>A7s*#xhPG+-O~a8a^JQBP<5QN;XKl{w
+I8J>&4qSIzh7H5LTQW46)jLAMgAw4g!VxbBXv`ws`jrA*o>K3osBfv;eh$v7qNEF@c3=@F%&#J<>tk@`R6Lri!9@g8&0r%1?M}Y
+Q^+;_OUpx0A{w-h0asijdzSwk>+rD%;!0FIXQ5=$5#&O`tVt$8kV4IF?tT7zp==dAKp*TEM#BjX0I1A^?jF(eH9x={LJW@WUahd
+ShuWMYMZKiQNERW-21%AUpT;**Q#!=t`Eou^$2ieAOjF;XsVH|oE0U?n9M*x4mT&w=k>mh)nEb3=r>Y;rA;II_wH`wFh{aS3?Q?
+N=)z;%6I_H8|=v9H$RQgG$DZ0X^8xE`*DTP8TwOMT+m>9!r{lAar>=lzy~1(f(ea}tWPOwnx-_Zpl8&Qg?U??vsE9z1JlFGe0Y+
+rs8R@0uu!)`Jy>>!Enj&Ip`K!TzAz<DfSKd+DvP{`KOnFJFFq-PQxAu9H2@aLm3=QGL%uBXg^V>l2PuI2L}cmbeJtS8+cWU)QXA
+#Nd7dIB|WUeY1L$fV5qOAD5bMYCTfhCAFPX`>i+b-y9rzTqHcLVI&d4;y9#kjf>3C!!9lof>0TeEG92SB;tUeG7~|OSz%u(!y>c
+NTL47*k$@ALO&LW}PZMQQNQQR2GAI&k(Y4=NSxRSp@_e-;udMtUT_VA-0?JooeHF}C-`29ztPS9#u0SoZ#<|hRlPcrU@uF#MGfv
+w4h&E0$QfpvH9!KWZ2ryH6oG_t+z)W9}f_69v%rx~Wx=e(CIZpSRkU=1Lz@pB+;QRFear~j9tO^2K1~wj`>E9aRunXw06+$3&`L
+Q@2XU&sD@1)k#ueJ6$fz)mP)zo|o8ct!8a{BZ`!pwChg8CsT3bMnPzNm<H7%^Wdo)@+myR-8|kjcI>#w*Gf$yb;N4Ovv}h4F4hl
+6Gu4<#yLgo91`KS4z4L?J@_-3Mb)j?({!WG6!Nr1-yp@BT5%Nul@|>5%>;)#gx1J+B6Vwx(rU7y-t_MhJgJ>Ucz$eca;y{hkXRN
+I%*d^FAnz`Fr@<WO3O)OBIqlhHX&5HzC`zlyIpj%X&liZ30ye+nduK`N13_HSM;m?4SzfPR~M-oFFDX950(0Oo6lLX(s>Lb3rc>
+*!U`kp2VH;FOK-D;j_YuL0yC3ybmI}qr3VHZy%LA&0XGg62L^|KI2rBBc<NbZLISwy@wv&1B2M3fDeEcOj7NvK()O@GRo}53uB&
+IfFvR|>BI$STK@3h<Wd64Qc0(T25$djd<+IukV8Zy@Y3>HZ=?zG&rf_wJl(?D*!pJL1q?ldPJOgIJyzBnZp_E}`QAT`#LSp$$bO
+h7C@OKf?xMZ*aTn4ns2A416$X6x6iCdJdjRk?DFCKy65DXO*Le+Y#ifD~*n;-;2EqM%-?j@CYhZhT^QjIH?5Me<CgGAKlPErYl6
+p7Vc4%&QiBHh40BJ39pmB*-k5u7rC0HZim8G|2n5Qm*ekoYEo(;zCN^#GVs@%lnEaw_8G!?lJ+<(YY@f^Jka^-5dzQlCr$Qjg4*
+HZRTYp@&<lIM)@64D!5}XB(Qx2Oq>Cr6h~u;N->4u_~M|D}6b<IEI0*kWmJ--hO!y$0$=k0fQF7{(Kom%`WVG131Pri20=r@Pjz
+b-R{MePGhJH)_?S+Kb+hmiT+1UUIW+u)S<U^%5&Z4IVcvK^87dm!;yf4hXyZiRzvx6!DI4h5tPM*@AAr{Cb~tTVD{##JswJhwI2
+szLEzyW#zCwA4E923tX*_~yo7eP$lXX6`pp+Zyk|$-!}V}I+*<|rmQJbmX5GFoYa23A=i3ddC^R-g!*JramjXqS0HO)_<+l;dKM
+-7jzMq4)uosA7cMMMGK%N0xbY%)CcmM~wDU=zqa5wS_`iTGz>x%+I<<r|^ZC0U*&8kZt-iB~<bHbU|#)cA`mZ~nUX+G*>uWFYP^
+IT$HztnNsZ63qrJ*8eKOO|GuD>Et5{2Vex-3vfdo>Z>99XMCs%`t*^mia%_z3|j=a0OP&yFKiTFJ?3E7O?Qyl$lj;$2czJ!M$Wr
+Z`Xh~<pY8OTI5|Z)$lqFN(WbywKg}rCl;>I*W^dwT(ICS?lEj<Nu^Qls8*X-ILMP~IQ*{lw_UyrBdCIY56kH8Z<!edpv1df(@5?
+9F6vQOr4>H3)Pd6mUD(tmNntbZs^4lVvDR2CaG7kd0XFh3#|xni6<d9*nf`^#l%`v7E$;#+aTv6HhiQBKxtxs4Hm~X-ois~D-ZE
+x8Vfs6YgS=@9PUlTn>OO)c?>ADA`c9A~;s|A_`y7_MA7aV-CYHLt@)y&3UI#@MJ0^Y0;71ZmQ&2qJnIBi*1yEo4T6+cNz_s=juC
+8?BN@AIYeyx=+l`XRyS3TM{)Q)z+OC2AsY-cK*ml(}{b6%cXxT;_xigOmMjSEI^Psq~5qb_P0zBAMf5-6CJZ%SDCge>*GDW0WO-
++V`$iMJ)rw^MH5gfhRwIDw`UU~V89<GO~!`+t0q@B2jnmod1Ygx^5hCOkL+nr!%u7Xz8_;~*S7e2O8deDc8hkZ_$pa>z?BuB<nl
+T16bE?G}7EZBUYNeG~6*m%JVXf#5-{GU3O8_FA*tXQE!=W;?@a)P%6`wzKXKQrdb3aA?7)gL_C39Dm4~pEZX;dpsAM<O$>6HKtd
+r`P)lxcfa0l$1Uh~{L8nSo~D=LMk-lNFJHgT?%{g49<GO5);P332Oo9xtbiAk`0d+EoZr43vqJl4LOBW8x0AxY-6$G7_U%dw(Kv
++h%6eC{_lcD|jwzpj+o3jJi)G)ga0@Lk&Xoul5rS(e@Kquyq~`Z^%M);sgjag`YdCuO%7+(DcnShZ;LXI*e2f|#)%8_62$=C(p=
+jXCjh;r!qj>LY!Wd(miT~f;l_<uI!ccSn{~xb)fU%8^G;W*D+HI0a=8XV>F$n1iPqQ-lw;%n1r*IJH7Qs&*AYihOx#CJ}>R<G4h
+fvz#w9kI<_<6zwimco92QA?g21rec8^221VtAMR+c5!RMu%N=_yT3-dfLQbnD?%;6!D}pLjvX?8I7>PFoyS*;;E~&yxIjqr(o&S
+j`fwob|h@kT+-7>*icj-_l!<*m@P4?i@!=e7HWv<8ZiR|zmmR|+=oMr_+|OPQ{=)wvNDZMX0Vi-FG>;)>Ro*1aN9Qr4vZAZES&g
+Apm4ptow+2X=!?Tel3|5!{KQx!BhyhZobHRj4vSr;fb4JY!<$9sD7AwKl?VA!Ug?NK^3aOIM@7r7#JaKRc^qdgx{?ZFch}^>#Zf
+<@+ypZiOkOFg?SQ#3(>Gl&*kw4p3_WwT9R21V2hMTj8>hZ;@4SzE_oe$jcg`E}Ll_EkaoabF+YVCP_LAbZs}w!?{A^-z+i8^Xd@
+<VuCr(5zOhLhkTOz-K3lFx#rx%}|lZ&q}xp@7Oi~ldVcmiFa-}yrV#LwhJFtav0zstwqq7R2poMPZ2MrP-1%EK*M&f5}shUI`q{
+!PI}xTh!$!U}j0!2pi$Kp7VSM<JNGv_<&MgbU-A-q!1(jyuZLaIg`=h>IPTwRUuQo7!H8?cTbjpc#4&+0-*EbkH@|>^F+g&rgl3
+FO1Xw!TtM>u|AQ1nROuv%`J)V9mSTsq5|89piT;seAyzBr-V%g0&K*`rA;ImY7-2BO%Rvn1d}3D(pelxT-Wf5i`&|f?^kjA6yhp
+3L;-hcucW|o)t}^#h}mqqw6uwfUrzHAlhMC45IS9!HnK{quJKoU-tE>rw@0ln_xpSOF@C*O9?Vq+%vJPBbP&acH7)1DZy~MAxr$
+?|xL_8W@V~=fB00+4L_Ik5^5*CKH?Na#c9!p}s~dMUap-=RZFv!ByItjmgJkIeoVQ$WJN$a_>G|!Cw?E$gP~wC!&*HIgkEey@i+
+gb|?#2Be+*h*dcu@`@(rsspVWEr=PeUfeSmJ*bSnzb352=gVhU6=E0E-VNh@1H#I+w7@BN2(xJg2DRLWC%sRQ4}JUg}>4j(2!AF
+4OUpiR(u|o^q4jj_7SiRN65tWn}jzySow}5a_^;d`Ogd190D<{bt<sc!S=*&d>vA(1QmxzP;BQ7xU)3`_lDvJG^>++CKSOa=&+_
+KY8JTA$nlb4>em$^6}w#GO@rpbl$cc%#!ixlr4#|;~eFp)3;s0FJzPnU+kKv$IJVKa{IY`i>K|4DE!AS+LI*+Y|+w+XY}q&_)qE
+n)G*AxjN~o60IC;>lzoo)WjFNGp@iyCle0KnYegdWpy&_$L%ZSv<B;ED<DXaD-b(U=B2pCe5W-L1<wdAaJQ!f;)w0~dd&?CK@s6
+VgY*;4jLiUzN3<^pYy^uEzB=kv8iw2C)@!AYrceL7wbFjjXR)JG_l@C7MUJGgC@y~q#$eHCaxe*gML-rs+8ggp1*4-B2by^3Ig|
+Xve?w}>G)ayeqv}CWzT5~Sul6TFQ{;7E9IowcW=sstxg50T+Ge{#YHu9;#ms#-RP8dN)zWwOjw8lXm&4iwdxvgCUI}XfXki-USD
+n|=6a7D{`!*s%uR~m75Wa5HPl3H?Sxx`xT^;?Pq{-4B3%VdvQ=nqklzheJR57^8v7pPqgq%^2zyXkMBpi-p2de>j(C`1aaX_U!^
+RGE%$n`8xK?8KUNr8iDfcR>*k=cz_3R9Nn}7N`YouKn>Gi5^)u+^zP@{h%o8gi}!iC)ECeGh{JNsr`g=$U>Y86=O9^oXu&vtd6r
+}-BM4UEGg$BPZ4)H8J%HKh802F?VME*cYAiM#T5k?HCS1RTO9%~#4XQ?@3<9gis?~cklW`f?hd02Ko@a0SkDu55m(o!fm<qW&N*
+}vcTNO+$|N+4n=5zCUo?rE)1ck55*^|W*eVy&zzx_sV^S~n$X1q@&T1@<VG9(8lCZeCL`~r)ByNGagruN2WL?c7hH#jSs%8a)xH
+#pkQfPr%<jhe9bx?z7CkMTdmx3r_NT_{*SA@r!iL3w)k#y!_1A9h4tL$#Bw#q)vdvsu!fxdjl(Iu~+HM#O9yY2UWJHPupz<qA;F
+z(TIIQ8PxvtrlNQ~9i(ez5;_;B;6!%2Z*^C9LCYShL!B;2gpL=YzF#yg}S7BIOtNYq(>f)p2X{!emP8@(ep`CR|qeD8@N_wC&^S
+EqqGN>^sm@ao%#h?eOa5%X&8Y?H%`j5a&B*r9|Y8_&v1JSmArf%1aDLY6}XG{bu5`Rbg<#24t#fU#K=iT*d`Fe3#?Jz+<UkZsM$
+vVjwP4z@ir61?58hV1=v{3u*!G7cjwPm5XC<Fx-t0FRSSf?lg1=s(KdR5m4#mttb!q3;Zpf)c5)~FFedh)AEhHJi|5_TvExg5J!
+=W1FE|nlNp%SIGhABmWk|WU<+R0pv)3Ec~hCnKI6DdYC$;tGT}y<T>Uu8jx&zR3{xv%X5+FC+^LwM4j@^hqqUAZmpLgjQ~NuP$&
+xy38wnHWbZOvbC%)DF%edR0o&LT;;DZ(q@kcKqGGoCjdGTi>y+mPNoBTY7o=<*~!`+q`x{h(M;canoTE%e@Vd&2Ca45tJEOM>Jx
+axn4?OY~)b{?l2-95eRQRaQzAD?F!mbti(Mt$1pGxz&)ls%QXzRy`smn+X31Uxr=IS*mkztuhRIdQzPusnR}z^~Py`Q-+j9FV`k
+foo12C|kjG(n_Qvt@8SS%HxFB=8nGdVU3N$+<6Z3Km;p|&ydjm57(F6Xk2;heAgS<Y{ff&$n`6m4RL;nCp$?DQP_V_3eU=Ht*bo
+R(}8h8969uee(S*DOrAc#(Wv-+?>KaEDi)5|WYO<O$Fc5;M;`b!Svb~<fkUbw-0~M4N92cScv2nW7q8Zi^Vb*Bx-KzHw_g>ie=2
+KYm-!<w$vIMD6_V=mPWpKF%6G>8S@9&V-REcJ`SJSwd)I4kM9ufEPqoY8J?$Zc!X(Fb=qJY!iOJ8Y&@jS{)RN)+qnpU|h*A!A#*
+%})S#F1yz5?8OAT>%A$*9Qoc%(%?3B3949k|n6dpnDp(yXt2w@alU6pA^>c(k*Q&pQXJD2Wm-l+;ynnZ8ab;=`S)m(bN%q-5cTQ
+%i$qzOI)-kb#3DZwj6hDT^k`+L8MTPFr17N?iS+Ypv4?`ZUl(s}kSCi+cnYe7NAm@%-}yj!pG!Qd4lTZ@6O6%jM)0!K`0^jak?n
+I3yl1agaGD+BgnlGV3>Gs(#1wU%<TqhtEF(TuOzU&7KV0x$QGSwx2nWAg$;*L&*&S!U&t%_c8XVg*=LdWLh<bK9^$lcQJERofn%
+SiLK7H#e=t0QBKYsn3|d;E4OZ7R8^Qqb~Ihpm<Kw-DetEDT?IEuOl)lwOzEE?EqJ!V=BVLzcCO2dPYe(Kfa__y&(oK;KbA*St3T
+eXxG=9-j3xNV5Q=3<Vb=hY0j10_O*#oaqfAo$LNMFM50`*#O<{ighOOX;70upMplT(QUp*iE3CBxM<lFw~mzTH#Sn+*09~Xv~HN
+(rVaUAG4afV1QxyR)+$%)G%{aSVc`|+-jBKNw^-anAGq#)<xVol~$rE@*Mf%BI8m3EwuP(_?q&*pjh^;A(h4>-eI{AML6DF}V2f
+iqAYSE2z6E@6oCpupWKy3SLo^W>^Ifz1hQPGEBan-kcaz;1i>@)T8XT)A-qFqwUiGqL$}Y@7VFy2Qa*8E-G!4Y)!6=0P&qU$(Z8
+IEBUamlxCY7DAi?=;&o!;xHX_MbXpCRk>3<-gvoaM}%D$HgkG;mqz<ME_b|K=y_vqpZ;SzmFw&`=QwbVE9W?Mj(g{Q<h(DP_qlW
+4@XkZ;3F-IvB7eKzVes+cMS&(y%3H1b0R+khoGs$LkSM!!PAOP8&H!rQI1K%UySlA&TIL%$@%@06yh)UJ#6!*TuI;}y4&FOZ@Ml
+QDY4`B~`B>j)M{<bVoWRMYz-PZQL~c%?*OqVzg3@tdZU{PXzUQ>EX|H0Jy>O+7UjHU9zv#+=au(AWyClDxG`pV&@vx&pecdCZ<G
+bwUB-k0ZmsuQsL0Ukkr_2*hDRag(BkjAV%z-n??6~SkHSZ}CagH*7J>SH8{jTd5{3647EfS<9OgOKB!g5IjF8wtQ8JAzD<xWHop
+V-g$Prsf8;to;xb@p)EhxKsvy8Jq?ufWAEioZ_f68Y)+SGWJ^>o5AVuK)3U{=592A?n54U$R96ZeMvHQ05S5CA#BmVPU6)`2%R!
+Ef>zDEfx&Qj1y}A90B$P-u`pnHiFn#;<$6W&%>QuX+vNfAtXc|EZ_=MhiH)LE-vGJDi>zcQjhnE3AodQoZ3N$fA`5?09h|R|8c2
+nU|>BLso#3p!RR;Pv=VK5e<^<9Q||K!q{O9?ffjs>1BR?E^t?fg9ODx05LY;O7K7~*a0xy2@^U?h@3CPxB6tlW;D+BKMu#VDT^y
+#qUbkb#0sB1eI+#y>_e%Z9@d?@ri-G+c#+Y3~?-J?{+DiH(AQT(VE2s*&(c!(`AFyD8W3@Q1#sEi|mB%>13Zw%^;pTv&_Cee{jh
+BsALWlYTRV87_AcQ|AimFSia?52FVHIC-;^UURtAZ1U$`Wx*!yot@Q1Q_y#1@bduW|5X;?quAu`F;GxBr*!m*c((<Q*4{?NjOxB
+{PLcG}<tHLvr-kyM@R}=Y;NGU%h!5U)+m(aX%VI89nAbP>_6MU)(ovxGHkskm<&OOYDMv$K})6)_rHt{mbj=%xYn2>8{_$2h+;G
+IQMKXM*xN5Vh?e3>@U!=l)?oIO|(M`6}Deh#_jSNk+_8|HTl>T-p2n~J@&(pPUHm&O^LxvZ8|7uNrthT1j^KW-4jQX>JgF9y|_o
+;TdgL*0hj&Iu+?g@q{3W5UQ2qQ1@=m9_7QixCrT0nEq$k@O+JTB#g`B5XW}NhGtIB6Z4=R;=qH1FxBiR5SJm#h6V|wPPucJ-T!d
+{|bjX|ar|QLuBmOz#APccXzAOCj>uJCBPqAP9wLD@Ep9g#jZ_58IzT&4}pE9nz_tDe-iGOR}crU?N`Rn<P9fKV2g#E+z9YN094w
+R?xz$rh2$v}JH>|*Ed-^Q`kIam!DxxIs-7;qI0$yT5+L3y7uugA_edE{bttzj^&f&&TE%^?;Cj*ynj&IWDCJfbFa<V=pOmEKM)+
+H$V0b_R;bE6cZpBnGIH$R(2AZj{Bg0~bgl*@6j(*}erNlW~y&Wh(oM9B*9OeMJuUie%v$Pv*%e7kf9glqMan+tI?c5o^74S(cu?
+{r07C;2c*`MRgpHX4idW-*3@G_4~ZK<_*s-$vY3RVHWb}l+q#wCCI@*rI2wp;Ep)1!7(GQVP=+;@pw2#K^{un<;6^o)D<u`CLn7
+N*MZOUU1(g9W3xL=L{tuWEwFJ)pcb&y429==;7d5N7$gj}4Y{mwWSMQOmmOP{^&5H#%<)u~)k}TVi~W(2#3`=Hz`4Dln<#`Nn3Y
+l+5l-AqhP`r_M5hIPk3_g;;ZiGexf-cC?=hkkjMn?tkO!%L;KV>L7hS*_@-i4Wl4rLUPyM;yjP@2+JJ@Jw^v5(#JvggBV&QbIX1
+RTw{yE%-2LRfreio*~IFq~)TL3w>`qNcU#RU&Km^t=&S56g%X?8M}j0smHr^Nk%82bYol3x_T)djM<01W-vwjlWVV8%0KqQZbWS
+onyzgjv+~CV*el1GoqXv)s{+ptXbaQcS&2cR+^`f2^oy%-u%)M)>cJ0{~XfxN?tE_qhLe;|I^y2r)C>a0d)FF5vitp=8NJoFy+{
+VnGa;S8@9S1AN-h2Uf;~jk5(}78+F^jH66e61yGSGwm2r$^4>u;@UR(X1qP0iZ7nTYiE5enD6z*<2;h!!L=FAcuN~FAQMNg20bH
+7E&Zw5lw2^0!{>0~N+K|kk2hxFN<ca%)G|@ZxCYIr4V}+d4N7DQY0OtpAu6!dCW-6SO1MY?pZ4295_%}5gUJaWJh$eQv`si}duW
+S;sgu0KnILcSuJwa<L9kHL+MBSwkZ|qpEI|ST>aPs_6}dmi@LI(IHuW!dn=%mE7%zHGpoFe9wbf(}Xt<@FL;s)jaR7HRh?xMtG8
+MS_f$0Tm@lU@I7(Kw+HWx5?fsnz>1_G=(fDK}>stf3o$m7-m24V{L0n=B3`2{`!T*jX_2o!SUHPUdQVO~%R*J#^FobocRpC41ey
+oftU)li@&uOCmV<<7L@Pssa1{ao#J>(AXEm(AZDw<dME<Gx8-{a)|&D}INAkH~}-+aHO-DvN=mQ2J`g17TAry<Ia7XmtoHn1j?I
+tme%nY{?O|5H@J{t{pG~$&9!ZR;JKY_6ZU@U>0`4iNa2}O9#xtX56)zv#<lV)LFQV)3wg7<JlBOI9nLtqz<_ADTq2d;iL|@TrOd
+k7<^IK^gL394P4QMb)2BHg*;st<65>I*<K6YXJ1eAWBSd9zwAf*Ex-TpULSq6AAWi7%bz};f8GB%O$ip1`2n1{HXFGSZnMP^ooB
+Mel~usU^_UWY&=l=la^I=q>UzhOR@Fh#*+#2Dl~+6Er#Y@tS$X$-?zs9lugiE5>G07P7>+3Li(G@#A{@RsrxQ43sVouBZAjuh-8
+7;Smzx+l<v|$pZiV*|Q}GMw-P&p$u`2i8UXXw`VwPKLt5vICo9nmAM=+I}Sc6q^iM&|~?=%97{*d*YhIS-9*8_uAXZX<;dR~^>R
+{Epy#9#Dl{V_a?Pv^V)Tk(G0c0A1!__UtA?LFeQTtg!CZ&Aq7)A_UWmMnoOQfgqJ6yLI(*X?-3v-8yI0&(Lod|w_&xNurADCLH9
+TH?qGIWJ3s3`{djG8~@kmqZ@5o=JgFQPv9xjI5TR;HZXszhUjfbrl(P;;@|msr&M8t=s?BeD(A`{^@)ePxGI8<$ci{5~mk&`t?d
+OT3xu!X+GO7!X&fXwy5aRDKolvnNthoavhg<ynG5Dz)!!PwwF9@*LyE1lxeYcbk6r5hnpUg8ZOm?oKC~lY2zj1z|9jjhB_|Q!DO
+CPdA0FYxNZin@jMz;T;CI0@-`&VN+FqgiOr#xP+MnYSKFIfrL|JBaNJ%?e~C>ADMfR<%xP>yT!gUnp8V$ld0!aM)AILI?%(nJPm
+3+-cKG@J&vAj#bSf+2V8)BbPZ_swtbmaocCHF;f4{)bkV~fDm$(pfL5lGG?UI9t!#|h2A-wcItZ?j@o<Uv=O8rU!mySrAQV|E?{
+s4maH%osB+N$d%(uQ@fTMSnJ_O=>0ddtQ^CgLtmEf?PF$>r4Xx8>udh6~>D96tHJd_B;<cm14mob8;2T>>S*B?CH+B-OLYb3}(6
+-*L85`E6E4-NZk94fkjH>s}9=?_H2vrR7FJ`we{G<1%9<a<b*NF%DpB+=kgUD9=i!1mJDa>n$?V8YRD>nBjGNBLO)-&c=i2I;gh
+A8W`($87lMqapXE`(>c|?n%Qfz<VZ#~pMd}2ydk-880EaKUqu|O-a?m0M<9W5fp6}H;m@ckmWO0jq2u7yUTZ2h_VW<HQ3CeSAE3
+j~SYFS*PW1ytO#KTyJ6J!=DLCo}pU=m5Y1F?nj_cQ;J{1h*^aHwy^)k!Lg}a^m2R>P;e%ua{w+?=Vuuj4SmM0k^yU~xL`lLw*G#
+nbp#M7dfh0|KrT<nB_S+L&&lf%e$zpF^BUn|FxFDs`3yLt+Zg$#$XT3|2}@HczT{nEtzllU2)xvqyL_us?J|9H;sd!!5==W6?&B
+Tj#cu)GiS;ef}7uqS~;Ur51{nIALb_)A2PiPR0~j=qf}Hx#??QqY?{U<^~~-nis`RF1e5{#Yh_?`JaBOu)T_z!HuRr=!_<BB<#H
+G6NPSUG!3J2U;UlGbd!f0gnm;XIBJIri?^Xx!iED%0il|T@N(hLA`Rvbpuj?iEy8&0Jr}GBB%}Mpumaz5LfUJ4<0X!gDCNY4kX)
+=`>@7DRDU@!F2a;Xq#2NEY>0#K<Gt2UAa)2QM2sjf_q>G-djUV1VrtxRu=(7Gc?;R78v3UfEGKQGm;UtFXm&VytDv8Cx({GzZ8|
+y-I-L)WPXiqKZf{%}a{*Rv<q@!9!+4qo``V@0srXF8d+)F!<HlpKK;OgJjR=c$!v)rcaX*LK?WuY?q~Cc?Qhw0obtZ8xzH`q6qo
+Z03&4okLg^hzHrjg<VpJx$Qwwe!3<ArGF{1lqQBz?FbNa$=(m&(oYmU(%Z$>*BIun4WmxlIX^W0SR=C!)`$`3&XG8yc)!En%cs%
+tmMM^1NBahD541aKM%c?apd;8fqu5C)K1liPQlsA!<YVn>knKEtJbgUd?&;!{gM0-0-pH@!v=;k%@dQO_9jv>k!GlMyANd1i^6T
+rHMS;mvoVX2G<Ztm}H9VNqN#CQt(?sF~nay(-_}9u;~AG)KbF1lB`RTo`Y~C2F%VjuF=vtS>-Zu^3e_%nP$C2*-s%IdX7QKlhh_
+*QN`)PI?fWtI8zwn9Ktvb(iBEnkcsNp!g+*I{anUdm#|CxAZ5Sp+pseY`ipyUFYd+tZQOLy)qj9}T=M7dHd-BrreU)AYB;tHqcB
+z8)-Bv*R~2yGJR7?Gb&U&bjwa`9x!gc+qk-7e%g~J4UVJ-p)^=UbG5GqUCxMr6{SaXr$_Z*ara*d4-g&LEz<GVAy)h==Ig@*@&$
+(WY+3yiGJuUC`JpVWI_B|a3^j=DQRJ40$gtr;Maeo>j;}kKc0>cTYAcIR}aEffjClZcfJR*tK&KAj0IS>eZ7J0Y(+(pJ9;jSW;{
+Lban94!xYI5kJb<@i*&zIHhE;?wh@-@+o^YB3I$9GA8*@VoH{!}CXnFgnY&g@NOTN7xis8I7Pmm$1`3^ou+!UJpmMXGX&-GH|XT
+(yoX~coGsyE<uYc50Dax_Pv8YTmYuheYHTcTyns4M;Q-bV$xa?Inz?oEQzEJT*0cE;b_^=Dg8wC4Q(iT34A&}g|xl67xziH<XoY
+`lg8=KRhkdCdCKmrEzW&Zvd&3{Q%TW*lgCGL;3A1MahaV+biNG8H^{ZLaCy^#w1i{7`5>1~Yd!L?za%=n@;E^4z;R-zQo?PB3nn
+hWs{Dw~6w9RqA$ikuxRJMV|E}oe<YHv#dE0#b)`!+(<H|cuo#Vb$56^`2zI5K_zInqt5B&$IruY2
+"""
 
 
 if __name__ == "__main__":

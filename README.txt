@@ -33,20 +33,26 @@ USING IT
 2. Windows asks "Do you want to allow this app to make changes?". Click Yes.
    A VPN needs this permission to send your internet traffic through the
    tunnel.
-3. Choose what should use the VPN (see the next section), pick a location
-   or leave it on "Any country", and click the big round button (or Quick
-   Connect under it).
-4. When the round button turns green, you're connected.
-5. Click the round button again (or Disconnect) when you're done.
+3. At the bottom of the window, choose what should use the VPN (see the next
+   section) and click the orange Connect button. It picks the closest server.
+   To choose a country yourself, click its dot on the map, or click the
+   country's name at the bottom left and pick one from the list.
+4. The card at the top left says "Connected" when it's on, and the map shows
+   a line from you to the server.
+5. Click Disconnect when you're done.
+
+The numbers on the map are pings: how long a signal takes to get there and
+back. Lower is faster. Point at a dot to see the country's name; double-click
+it to connect there straight away.
 
 
 EVERYTHING OR DISCORD ONLY
 --------------------------
-The switch "USE THE VPN FOR" in the left panel has two settings:
+The switch at the bottom, next to the Connect button, has two settings:
 
   Everything    All of your internet goes through the VPN. "Your IP address"
-                turns green and shows the new address. Games will be slow,
-                because their traffic travels to the VPN's country and back.
+                shows the VPN's address. Games will be slow, because their
+                traffic travels to the VPN's country and back.
 
   Discord only  Only Discord goes through the VPN. Games and everything else
                 keep using your normal connection at full speed, and keep
@@ -62,7 +68,7 @@ open it again, so it picks up the new route.
 
 START WITH WINDOWS
 ------------------
-In the "Settings" tab, switch on "Start Free VPN when Windows starts".
+In Settings (top right), switch on "Start Free VPN when Windows starts".
 From then on Free VPN opens by itself as soon as you sign in. Windows
 doesn't ask for permission each time.
 
@@ -116,25 +122,24 @@ you the connection was lost and when it's back.
 Switch it off in Settings: "Reconnect automatically if the connection drops".
 
 Tips
-  * Double-click any server in the list to connect to that one.
-  * Quick Connect picks the server with the lowest ping from your computer.
-    The app pings every server when the list loads, and the closest are on
-    top. (VPN Gate's own ping numbers aren't measured from your computer, so
-    the app doesn't use them.)
+  * "Server list" (top right) shows every server. Double-click one to
+    connect to it. "Back to map", or a second click on "Server list", closes
+    it again.
+  * "Closest server" picks the server with the lowest ping from your
+    computer. The app pings every server when the list loads, and the closest
+    are on top. (VPN Gate's own ping numbers aren't measured from your
+    computer, so the app doesn't use them.)
   * Servers that worked for you are marked with a star in the list, and
-    Quick Connect prefers them: they count as 30 ms closer (the last 5 are
+    Connect prefers them: they count as 30 ms closer (the last 5 are
     remembered).
   * Click a column heading (Ping, Speed, ...) to sort by it.
-  * Settings > "Window transparency" makes the window see-through (Light,
-    Medium or Strong). "Solid" turns it off.
   * If a server doesn't work, the app tries the next one automatically (up to
     5). Volunteer servers come and go, so press "Refresh list" now and then.
-  * The "Settings" tab (next to "Servers" and "Log") has the options, each
-    with an explanation. "Prevent DNS leaks" (on by default) makes website
-    lookups go through the VPN in "Everything" mode, so your internet
-    provider can't see which sites you visit.
-  * "Dark mode" / "Light mode" at the top of the left panel switches the
-    look. The app starts in whichever one Windows is set to.
+  * "Settings" (top right) has the options, each with an explanation.
+    "Prevent DNS leaks" (on by default) makes website lookups go through the
+    VPN in "Everything" mode, so your internet provider can't see which sites
+    you visit.
+  * "Dark look" in Settings shows the map at night, with darker colors.
 
 
 ON YOUR PHONE
@@ -149,7 +154,7 @@ On a computer, that page has a QR code: scan it with your phone to open it there
 UPDATES
 -------
 Free VPN updates itself. It looks for a new version when it opens and twice
-a day while it runs. When there is one, a blue bar at the top of the window
+a day while it runs. When there is one, a light blue card on the map
 counts down 15 seconds, then Free VPN installs it by itself: it closes, opens
 again a few seconds later, and reconnects if you were connected. If it was
 hidden next to the clock, it stays there and a pop-up says it was updated.
@@ -207,7 +212,7 @@ Discord can't be reached at all after a crash or power cut
     the app removes it the next time it starts.
 
 Anything else
-    Click "Log" (next to "Servers") to see exactly what OpenVPN is doing.
+    Click "Log" (top right) to see exactly what OpenVPN is doing.
     "Copy log" copies it so you can search for the error or ask for help.
 
 

@@ -144,17 +144,17 @@ check("config adds dco/dns lines", "disable-dco" in cfg and "block-outside-dns" 
 # A: first two servers fail (TLS error), third connects
 d = scenario("failover", m1="tls", m2="tls", all="ok")
 app.primary_action(); pump(0.6); shot("02_connecting")
-check("A button says Cancel while connecting", app.action_btn.cget("text") == "Cancel" and app.power.spin_job is not None)
+check("A button says Cancel while connecting", app.action_btn.cget("text") == "Cancel" and app.chart.travel_job is not None)
 check("A connects after failover", pump(30, lambda: app.state == "connected"), app.status_var.get() + " | " + app.detail_var.get())
 check("A tried 3 servers", runs(d) == 3, f"runs={runs(d)}")
 pump(3)
 check("A failed ones stopped gracefully", graceful(d) == 2, f"graceful={graceful(d)}")
 check("A only one temp dir (current)", len(leftovers()) == 1, str(leftovers()))
-check("A sidebar shows server, clock, Disconnect", app.conn.server.host in app.server_var.get() and ":" in app.clock_var.get() and app.action_btn.cget("text") == "Disconnect" and app.power.spin_job is None, f"{app.server_var.get()} | {app.clock_var.get()}")
+check("A sidebar shows server, clock, Disconnect", app.conn.server.host in app.place_detail.get() and ":" in app.clock_var.get() and app.action_btn.cget("text") == "Disconnect" and app.chart.travel_job is None, f"{app.place_detail.get()} | {app.clock_var.get()}")
 check("A connected row marked", "current" in app.tree.item(str(app.visible.index(app.conn.server)), "tags"))
 shot("03_connected")
 app.toggle_theme(); pump(0.3)
-check("theme switches to dark and is saved", app.skin.name == "dark" and mod.load_settings()["theme"] == "dark")
+check("theme switches to dark and is saved", app.skin.name == "dark" and mod.load_settings()["dark"] is True)
 shot("04_connected_dark")
 app.show_tab("log"); shot("05_log_dark"); app.show_tab("servers")
 
@@ -164,7 +164,7 @@ check("B disconnects", pump(15, lambda: app.state == "idle"), app.status_var.get
 check("B graceful SIGTERM", graceful(d) == 3)
 pump(1)
 check("B temp files removed", not leftovers(), str(leftovers()))
-check("B sidebar reset", app.server_var.get() == "—" and app.clock_var.get() == "—" and app.action_btn.cget("text") == "Quick Connect")
+check("B sidebar reset", "vpn" not in app.place_detail.get() and app.clock_var.get() == "—" and app.action_btn.cget("text") == "Connect")
 shot("06_idle_dark")
 
 # C: hang with short timeout, failover off -> error after one try
@@ -259,16 +259,6 @@ check("F settings saved", mod.load_settings()["country"] == mod.ANY_COUNTRY)
 app._set_hover_row("3"); root.update()
 check("row hover tag", "hover" in app.tree.item("3", "tags") and "hover" not in app.tree.item("2", "tags"))
 
-# W: window transparency (Settings)
-alpha = lambda: float(root.attributes("-alpha"))
-on = lambda key: str(app.transparency_buttons[key].cget("style")) == "SegOn.TButton"
-check("W see-through by default (Medium)", abs(alpha() - mod.TRANSPARENCY["medium"]) < 0.01 and on("medium"), alpha())
-app.set_transparency("strong")
-check("W Strong: more see-through, and saved", abs(alpha() - mod.TRANSPARENCY["strong"]) < 0.01 and on("strong") and mod.load_settings()["transparency"] == "strong", alpha())
-app.set_transparency("solid")
-check("W Solid turns it off", alpha() == 1.0 and on("solid") and not on("medium"), alpha())
-app.set_transparency("medium")
-
 # P: the closest servers first, by the ping from this computer (not VPN Gate's own number)
 app.disconnect(); pump(15, lambda: app.state == "idle"); pump(1)
 fake_pings = {app._key(s): 40 + 7 * i for i, s in enumerate(reversed(app.servers))}   # VPN Gate's last is closest here
@@ -290,11 +280,11 @@ mod.measure_ping = lambda server, timeout=0: None
 
 # I: Discord-only mode
 app.disconnect(); pump(15, lambda: app.state == "idle"); pump(1)
-check("I starts in Everything mode", app.mode == "all" and str(app.mode_buttons["all"].cget("style")) == "SegOn.TButton")
+check("I starts in Everything mode", app.mode == "all" and str(app.mode_buttons["all"].cget("style")) == "OptionOn.TButton")
 app.show_tab("settings"); shot("09_settings")
 app.show_tab("servers")
 app.set_mode("discord")
-check("I mode switch saved and shown", mod.load_settings()["mode"] == "discord" and str(app.mode_buttons["discord"].cget("style")) == "SegOn.TButton" and app.state == "idle")
+check("I mode switch saved and shown", mod.load_settings()["mode"] == "discord" and str(app.mode_buttons["discord"].cget("style")) == "OptionOn.TButton" and app.state == "idle")
 d = scenario("discord", all="ok"); commands.clear()
 app.quick_connect()
 check("I connects in Discord-only mode", pump(20, lambda: app.state == "connected"), app.status_var.get() + " | " + app.detail_var.get())
@@ -305,7 +295,7 @@ check("I gateway learned from OpenVPN", app.conn.gateway == "10.211.1.6" and app
 check("I status explains what is routed", "Only Discord" in app.detail_var.get() and app.conn.server.country in app.detail_var.get(), app.detail_var.get())
 check("I crash-recovery flag set while on", mod.load_settings()["split_dirty"] is True)
 pump(2)
-check("I Discord check passed, no warning", "didn't answer" not in app.detail_var.get() and str(app.ip_label.cget("style")) == "InsetValue.TLabel", app.detail_var.get())
+check("I Discord check passed, no warning", "didn't answer" not in app.detail_var.get() and str(app.ip_label.cget("style")) == "PanelValue.TLabel", app.detail_var.get())
 c = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); c.settimeout(4); q = mod.dns_query("frankfurt99.discord.media"); c.sendto(q, ("127.0.0.1", RELAY)); reply, _ = c.recvfrom(4096); c.close()
 check("I voice server looked up through the relay and routed via the VPN", mod.dns_addresses(reply) == ["35.214.1.2"] and any(c[1:] == ["ADD", "35.214.1.2", "MASK", "255.255.255.255", "10.211.1.6", "METRIC", "1"] for c in commands))
 pump(0.5); app.toggle_theme(); shot("10_discord_dark"); app.toggle_theme()
