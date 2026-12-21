@@ -70,13 +70,17 @@ internal object ServerList {
     var servers: List<VpnGateServer> = emptyList()
     var fresh = false
     var loadedAt = 0L    // SystemClock.elapsedRealtime()
+    /** The ping from this phone to each server that answered, by key (see [Ping]). */
+    var pings: Map<String, Int> = emptyMap()
 
     val recent: Boolean
         get() = servers.isNotEmpty() && SystemClock.elapsedRealtime() - loadedAt < KEEP_MS
 
-    fun store(list: List<VpnGateServer>, fresh: Boolean) {
+    /** [pings] is null when they couldn't be measured: the ones measured before are kept. */
+    fun store(list: List<VpnGateServer>, fresh: Boolean, pings: Map<String, Int>?) {
         servers = list
         this.fresh = fresh
+        if (pings != null) this.pings = pings
         loadedAt = SystemClock.elapsedRealtime()
     }
 }
@@ -310,14 +314,21 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         loading = true
         listNote.text = "Loading…"
         val app = applicationContext
-        inBackground({ VpnGate.load(app) }) { result ->
+        // While the VPN carries everything, the pings would go through it too: keep the ones
+        // measured before. (Discord only: just Discord uses the VPN.)
+        val measure = settings.discordOnly || !(isActive() || VpnStatus.isVPNActive())
+        inBackground({
+            val (list, fresh) = VpnGate.load(app)
+            Triple(list, fresh, if (measure) Ping.measureAll(list) else null)
+        }) { result ->
             loading = false
-            result.onSuccess { (list, fresh) ->
-                ServerList.store(list, fresh)       // a rebuilt screen uses it too
-                Log.i(TAG, "Server list loaded: ${list.size} servers (fresh=$fresh)")
+            result.onSuccess { (list, fresh, pings) ->
+                ServerList.store(list, fresh, pings)       // a rebuilt screen uses it too
+                Log.i(TAG, "Server list loaded: ${list.size} servers (fresh=$fresh), " +
+                    if (pings == null) "pings kept" else "${pings.size} answered the ping")
             }
             if (isDestroyed) return@inBackground
-            result.onSuccess { (list, fresh) -> applyServers(list, fresh) }
+            result.onSuccess { (list, fresh, _) -> applyServers(list, fresh) }
             result.onFailure { e ->
                 listNote.text = "No server list"
                 Log.w(TAG, "Server list failed: $e")
@@ -347,9 +358,12 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     }
 
     private fun showServers() {
-        shown = FreeVpn.bestFirst(filtered(), settings.goodServers)
+        shown = bestFirst(filtered())
         redrawList()
     }
+
+    private fun bestFirst(list: List<VpnGateServer>) =
+        FreeVpn.bestFirst(list, settings.goodServers, ServerList.pings)
 
     private fun redrawList() {
         goodKeys = settings.goodServers.toSet()
@@ -366,7 +380,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     }
 
     private fun quickConnect() {
-        val pool = FreeVpn.bestFirst(filtered().ifEmpty { servers }, settings.goodServers)
+        val pool = bestFirst(filtered().ifEmpty { servers })
         if (pool.isEmpty()) {
             Toast.makeText(this, "No servers yet. Tap ⋮ > Refresh.", Toast.LENGTH_LONG).show()
             return
@@ -375,7 +389,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     }
 
     private fun connectTo(server: VpnGateServer) {
-        connect(listOf(server) + FreeVpn.bestFirst(filtered(), settings.goodServers).filter { it != server })
+        connect(listOf(server) + bestFirst(filtered()).filter { it != server })
     }
 
     private fun connect(pool: List<VpnGateServer>, retry: Boolean = false) {
@@ -667,7 +681,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
             row.country.text = if (connected) "${s.country} · connected" else s.country
             row.host.text = (if (good) "★ " else "") + "${s.host} · ${s.proto}"
             row.speed.text = formatSpeed(s.speedBps)
-            row.ping.text = (s.ping?.let { "$it ms · " } ?: "") + "${s.sessions} users"
+            row.ping.text = (ServerList.pings[s.key]?.let { "$it ms · " } ?: "") + "${s.sessions} users"
             row.itemView.setOnClickListener { connectTo(s) }
         }
     }

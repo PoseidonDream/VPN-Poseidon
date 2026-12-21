@@ -54,14 +54,17 @@ On iPhone everything goes through the VPN (Discord-only needs Android or Windows
 
 ## Features
 
-- Quick Connect to the best server, or pick a country or a server from the list
+- Quick Connect to the closest server (the lowest ping from your computer or phone),
+  or pick a country or a server from the list
 - **Everything** or **Discord only** (routes just Discord through the VPN)
-- Remembers the servers that worked (marked ★) and tries them first
+- Remembers the servers that worked (marked ★) and prefers them
 - Reconnects by itself if the connection drops
 - Icon next to the clock; the X button asks before closing
-- Starts with Windows (optional), connects by itself (optional)
+- Starts with Windows and opens right away (optional), connects by itself in the mode you
+  picked, e.g. Discord only (optional)
 - Updates itself: a new release here shows up in the app as a one-click update
-- Light and dark theme, sharp on high-DPI screens
+- Light and dark theme, see-through window (Settings > Window transparency), sharp on
+  high-DPI screens
 
 ## Privacy, honestly
 

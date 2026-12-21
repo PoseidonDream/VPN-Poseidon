@@ -66,12 +66,23 @@ object FreeVpn {
     const val DISCORD_PACKAGE = "com.discord"
     const val SERVERS_PER_PROFILE = 5     // the engine tries these in order if one fails
     const val GOOD_SERVERS_KEPT = 5
+    /** A server that worked before counts as this much closer (see [bestFirst]). */
+    const val GOOD_SERVER_BONUS_MS = 30
     private const val CONNECT_TIMEOUT_SECONDS = 10
 
-    /** Servers that worked come first (most recent first), then VPN Gate's own ranking. */
-    fun bestFirst(servers: List<VpnGateServer>, good: List<String>): List<VpnGateServer> {
+    /**
+     * The closest servers first, by the ping from this phone ([pings], from [Ping.measureAll];
+     * one that worked before counts as [GOOD_SERVER_BONUS_MS] closer). Then those that didn't
+     * answer: the ones that worked first (most recent first), then VPN Gate's own ranking.
+     * Same as the Windows app.
+     */
+    fun bestFirst(servers: List<VpnGateServer>, good: List<String>, pings: Map<String, Int> = emptyMap()): List<VpnGateServer> {
         val rank = good.withIndex().associate { it.value to it.index }
-        return servers.sortedWith(compareBy<VpnGateServer>({ rank[it.key] ?: rank.size }, { -it.score }))
+        fun order(s: VpnGateServer): Int {
+            val ms = pings[s.key] ?: return 1_000_000 + (rank[s.key] ?: rank.size)
+            return ms - if (s.key in rank) GOOD_SERVER_BONUS_MS else 0
+        }
+        return servers.sortedWith(compareBy<VpnGateServer>({ order(it) }, { -it.score }))
     }
 
     /** Everything in a config except where it connects to. */

@@ -32,7 +32,7 @@ text = mod.autostart_task_xml(user, cmd, args, folder)
 root = ET.fromstring(text.encode("utf-16"))   # how Windows stores it
 g = lambda path: root.find(path, NS).text
 check("XML is well-formed with tricky names", root.tag.endswith("Task"))
-check("runs at sign-in of this user, 10 s later", g("t:Triggers/t:LogonTrigger/t:UserId") == user and g("t:Triggers/t:LogonTrigger/t:Delay") == "PT10S")
+check("runs at sign-in of this user, right away", g("t:Triggers/t:LogonTrigger/t:UserId") == user and root.find("t:Triggers/t:LogonTrigger/t:Delay", NS) is None)
 check("runs as this user, with admin rights, no password", g("t:Principals/t:Principal/t:UserId") == user and g("t:Principals/t:Principal/t:LogonType") == "InteractiveToken" and g("t:Principals/t:Principal/t:RunLevel") == "HighestAvailable")
 check("keeps running on battery, never times out, normal priority", g("t:Settings/t:DisallowStartIfOnBatteries") == "false" and g("t:Settings/t:StopIfGoingOnBatteries") == "false" and g("t:Settings/t:ExecutionTimeLimit") == "PT0S" and g("t:Settings/t:Priority") == "5")
 check("starts the right program, arguments and folder (escaped correctly)", g("t:Actions/t:Exec/t:Command") == cmd and g("t:Actions/t:Exec/t:Arguments") == args and g("t:Actions/t:Exec/t:WorkingDirectory") == folder)
