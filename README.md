@@ -62,7 +62,8 @@ On iPhone everything goes through the VPN (Discord-only needs Android or Windows
 - Icon next to the clock; the X button asks before closing
 - Starts with Windows and opens right away (optional), connects by itself in the mode you
   picked, e.g. Discord only (optional)
-- Updates itself: a new release here shows up in the app as a one-click update
+- Updates itself: on Windows a new release installs by itself (after a 15-second
+  warning; Settings > Update automatically), on Android it's a one-tap update
 - Light and dark theme, see-through window (Settings > Window transparency), sharp on
   high-DPI screens
 
@@ -80,4 +81,4 @@ is in [`android/`](android/README.md) and the download site (GitHub Pages) in `p
 (see `.github/workflows/build.yml`). To release a new version, raise `APP_VERSION` in
 `FreeVPN.pyw` and merge it into `main`: once the Windows tests pass, GitHub publishes release
 `v<version>` with `FreeVPN.exe`, `FreeVPN.zip` and `FreeVPN.pyw`, and running copies of the
-app offer it as an update.
+app install it by themselves (Windows) or offer it as an update (Android).

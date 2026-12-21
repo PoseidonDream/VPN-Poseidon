@@ -1,7 +1,7 @@
 """Updates: asking GitHub, downloading and checking the new version, the helper
 that swaps it in, and the window's part. A local web server plays GitHub.
 Usage: test_update.py <work folder> <FreeVPN.pyw>   (needs Tk and a display)"""
-import base64, http.server, importlib.machinery, json, os, re, shutil, socketserver, sys, tempfile, threading, time
+import base64, gc, http.server, importlib.machinery, json, os, re, shutil, socketserver, sys, tempfile, threading, time
 S, APP = sys.argv[1], os.path.abspath(sys.argv[2])
 HERE = os.path.dirname(os.path.abspath(__file__))
 home = os.path.join(S, "home-update"); shutil.rmtree(home, ignore_errors=True); os.makedirs(home)
@@ -98,6 +98,7 @@ check("helper: braces balanced", codes.count("{") == codes.count("}"))
 import tkinter as tk
 make_release()
 mod.UPDATE_FIRST_CHECK_MS = 300
+mod.UPDATE_COUNTDOWN = 3
 fake_target = os.path.join(folder, "FreeVPN.pyw"); shutil.copy(APP, fake_target)
 mod.this_program_file = lambda: fake_target
 helpers = []; mod.start_update_helper = helpers.append
@@ -110,39 +111,112 @@ def pump(sec, until=None):
         root.update(); time.sleep(0.02)
         if until and until(): return True
     return bool(until and until())
-root = tk.Tk(); app = mod.App(root)
-check("window: the update is offered", pump(10, lambda: app.update_banner.winfo_ismapped()) and app.update_title.get() == "Free VPN 9.9 is available", app.update_title.get())
+def set_tried(version):
+    s = mod.load_settings(); s["update_tried"] = version; mod.save_settings(s)
+root = app = None
+def new_app():
+    """A new window. What's left of the last one is tidied up here, first: when Python
+    does that in a background thread instead, each of its pictures holds that thread
+    up for a second (it waits for Tk), and loading the server list can take 20+ s."""
+    global root, app
+    root = app = None
+    gc.collect()
+    root = tk.Tk(); app = mod.App(root)
+new_app()
+destroyed = []; root.destroy = lambda: destroyed.append(1)
+check("window: a new version it finds by itself counts down to installing",
+      pump(10, lambda: app.update_banner.winfo_ismapped()) and re.fullmatch(r"Free VPN 9\.9 installs in [1-3] seconds?", app.update_title.get())
+      and app.countdown_job is not None and app.update_later_btn.cget("text") == "Not now", app.update_title.get())
+app.update_later_btn.invoke(); pump(4)
+check("window: Not now stops the countdown: nothing installed", not app.update_banner.winfo_ismapped() and app.countdown_job is None and not helpers and not destroyed)
 app.show_tab("settings"); app.check_update(manual=True)
-check("window: Settings > Check now says so too", pump(10, lambda: "9.9 is available" in app.update_status.get()), app.update_status.get())
+check("window: Settings > Check now offers it, without a countdown", pump(10, lambda: "9.9 is available" in app.update_status.get())
+      and app.update_title.get() == "Free VPN 9.9 is available" and app.countdown_job is None, app.update_status.get())
 app.show_tab("servers")
 app.update_later_btn.invoke(); pump(0.3)
 check("window: Not now hides it", not app.update_banner.winfo_ismapped())
 app.check_update(manual=True); pump(10, lambda: app.update_banner.winfo_ismapped())
 pump(5, lambda: app.servers)
 app.quick_connect(); check("window: connected before updating", pump(20, lambda: app.state == "connected"))
-destroyed = []; root.destroy = lambda: destroyed.append(1)
 app.update_now_btn.invoke()
 check("window: Update now downloads, starts the helper and closes", pump(20, lambda: destroyed) and len(helpers) == 1)
 check("window: the new version sits next to the old one", open(fake_target + ".new", "rb").read() == NEW)
 script = base64.b64decode(helpers[0][-1]).decode("utf-16-le"); strings = [t for k, t in ps_strings(script) if k == "str"]
 check("window: the helper restarts it with --updated --resume (it was connected)", strings[1] == fake_target + ".new" and strings[2] == fake_target and strings[4] == mod.subprocess.list2cmdline([fake_target, "--updated", "--resume"]), str(strings[1:6]))
 check("window: disconnected cleanly before closing", app.conn is None and app._closing)
+check("window: it remembers which version it installed", mod.load_settings()["update_tried"] == "9.9")
 tk.Tk.destroy(root)
 
-# a damaged download is reported, nothing is installed
+# a version that already failed to install is offered, not installed again by
+# itself; a damaged download is reported, nothing is installed
 helpers.clear(); files["/download/v9.9/FreeVPN.pyw"] = NEW[:1000]
-root = tk.Tk(); app = mod.App(root)
-pump(10, lambda: app.update_banner.winfo_ismapped()); app.update_now_btn.invoke()
+new_app()
+shown = pump(10, lambda: app.update_banner.winfo_ismapped()); pump(1.5)
+check("window: a version that didn't install last time is only offered (no countdown)",
+      shown and app.update_title.get() == "Free VPN 9.9 is available" and app.countdown_job is None and not helpers, app.update_title.get())
+app.update_now_btn.invoke()
 check("window: a bad download is reported, nothing installed", pump(10, lambda: "couldn't be downloaded" in app.update_title.get()) and not helpers and str(app.update_now_btn.state()) in ("()", "('active',)", "('focus',)") or "disabled" not in app.update_now_btn.state(), app.update_title.get())
 root.destroy(); files["/download/v9.9/FreeVPN.pyw"] = NEW
 
-# the restarted copy
+# installing by itself, with no click
+set_tried(""); helpers.clear(); os.remove(fake_target + ".new")
+new_app()
+destroyed = []; root.destroy = lambda: destroyed.append(1)
+check("window: after the countdown it installs by itself", pump(25, lambda: destroyed) and len(helpers) == 1
+      and open(fake_target + ".new", "rb").read() == NEW and mod.load_settings()["update_tried"] == "9.9", app.update_title.get())
+script = base64.b64decode(helpers[0][-1]).decode("utf-16-le"); strings = [t for k, t in ps_strings(script) if k == "str"]
+check("window: ...and opens again with --updated (not connected: no --resume)", strings[4] == mod.subprocess.list2cmdline([fake_target, "--updated"]), strings[4])
+tk.Tk.destroy(root)
+
+# switching "Update automatically" off during the countdown stops it
+set_tried(""); helpers.clear()
+new_app()
+destroyed = []; root.destroy = lambda: destroyed.append(1)
+pump(10, lambda: app.countdown_job is not None)
+app.check_updates_var.set(False); app._save_options(); pump(4)
+check("window: switching Update automatically off stops the countdown, the update is just offered",
+      not helpers and not destroyed and app.countdown_job is None and app.update_title.get() == "Free VPN 9.9 is available", app.update_title.get())
+app.check_updates_var.set(True); app._save_options(); tk.Tk.destroy(root)
+
+# the restarted copy: the new file couldn't be put in place
+set_tried("9.9"); sys.argv[1:] = [mod.UPDATED_ARG]
+new_app(); pump(0.3)
+check("restarted copy, still the old version: says the update couldn't be installed", app.update_title.get() == "Free VPN 9.9 couldn't be installed"
+      and mod.APP_VERSION in app.update_text.get(), app.update_title.get())
+check("restarted copy, still the old version: then offers it (no countdown)", pump(10, lambda: app.update_title.get() == "Free VPN 9.9 is available")
+      and app.countdown_job is None and not helpers, app.update_title.get())
+root.destroy()
+
+# the restarted copy, updated (GitHub's latest is now the version it has)
+make_release(tag="v" + mod.APP_VERSION); set_tried(mod.APP_VERSION)
 sys.argv[1:] = [mod.UPDATED_ARG, mod.RESUME_ARG]
-root = tk.Tk(); app = mod.App(root); pump(0.3)
+new_app(); pump(0.3)
 check("restarted copy: says it was updated (banner with What's new / OK)", app.update_banner.winfo_ismapped() and app.update_title.get() == f"Free VPN was updated to version {mod.APP_VERSION}" and not app.update_now_btn.winfo_ismapped() and app.update_later_btn.cget("text") == "OK", app.update_title.get())
-check("restarted copy: reconnects straight away, with the saved list", pump(20, lambda: app.state == "connected") and app._list_retries == 0, app.status_var.get())
+check("restarted copy: reconnects straight away, with the saved list", pump(20, lambda: app.state == "connected") and app._list_retries == 0,
+      app.status_var.get() + " | log: " + app.log_text.get("1.0", "end").strip()[-600:])
 check("restarted copy: the banner stays while it reconnects", app.update_banner.winfo_ismapped())
 app.update_later_btn.invoke(); pump(0.2); check("restarted copy: OK closes it", not app.update_banner.winfo_ismapped())
 app.disconnect(); pump(10, lambda: app.state == "idle"); root.destroy()
+
+# hidden next to the clock: it updates there, and comes back there
+class FakeTray:
+    def __init__(self, *a): self.notes = []
+    def start(self, files): return True
+    def update(self, kind, tip): pass
+    def notify(self, title, text, warning=False): self.notes.append(title)
+    def stop(self): pass
+mod.TRAY_SUPPORTED, mod.TrayIcon = True, FakeTray
+make_release(); set_tried(""); helpers.clear(); sys.argv[1:] = []
+new_app(); root.withdraw()
+destroyed = []; root.destroy = lambda: destroyed.append(1)
+check("in the tray: a pop-up says it's updating", pump(10, lambda: app.countdown_job is not None) and "Free VPN is updating" in app.tray.notes, str(app.tray.notes))
+done = pump(25, lambda: destroyed) and len(helpers) == 1
+strings = [t for k, t in ps_strings(base64.b64decode(helpers[0][-1]).decode("utf-16-le")) if k == "str"] if done else ["?"] * 6
+check("in the tray: it installs by itself and opens again there (--in-tray)", done and strings[4] == mod.subprocess.list2cmdline([fake_target, "--updated", "--in-tray"]), strings[4])
+tk.Tk.destroy(root)
+make_release(tag="v" + mod.APP_VERSION); set_tried(mod.APP_VERSION); sys.argv[1:] = [mod.UPDATED_ARG, mod.TRAY_ARG]
+new_app(); pump(0.5)
+check("in the tray, opened again: stays there, and a pop-up says it was updated", root.state() == "withdrawn" and "Free VPN was updated" in app.tray.notes, f"{root.state()} {app.tray.notes}")
+root.destroy()
 server.shutdown()
 print("\n%d/%d passed" % (sum(results), len(results))); sys.exit(0 if all(results) else 1)
