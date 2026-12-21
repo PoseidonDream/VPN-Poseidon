@@ -259,16 +259,6 @@ check("F settings saved", mod.load_settings()["country"] == mod.ANY_COUNTRY)
 app._set_hover_row("3"); root.update()
 check("row hover tag", "hover" in app.tree.item("3", "tags") and "hover" not in app.tree.item("2", "tags"))
 
-# W: window transparency (Settings)
-alpha = lambda: float(root.attributes("-alpha"))
-on = lambda key: str(app.transparency_buttons[key].cget("style")) == "SegOn.TButton"
-check("W see-through by default (Medium)", abs(alpha() - mod.TRANSPARENCY["medium"]) < 0.01 and on("medium"), alpha())
-app.set_transparency("strong")
-check("W Strong: more see-through, and saved", abs(alpha() - mod.TRANSPARENCY["strong"]) < 0.01 and on("strong") and mod.load_settings()["transparency"] == "strong", alpha())
-app.set_transparency("solid")
-check("W Solid turns it off", alpha() == 1.0 and on("solid") and not on("medium"), alpha())
-app.set_transparency("medium")
-
 # P: the closest servers first, by the ping from this computer (not VPN Gate's own number)
 app.disconnect(); pump(15, lambda: app.state == "idle"); pump(1)
 fake_pings = {app._key(s): 40 + 7 * i for i, s in enumerate(reversed(app.servers))}   # VPN Gate's last is closest here

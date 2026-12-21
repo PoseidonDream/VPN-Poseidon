@@ -125,8 +125,6 @@ Tips
     Quick Connect prefers them: they count as 30 ms closer (the last 5 are
     remembered).
   * Click a column heading (Ping, Speed, ...) to sort by it.
-  * Settings > "Window transparency" makes the window see-through (Light,
-    Medium or Strong). "Solid" turns it off.
   * If a server doesn't work, the app tries the next one automatically (up to
     5). Volunteer servers come and go, so press "Refresh list" now and then.
   * The "Settings" tab (next to "Servers" and "Log") has the options, each

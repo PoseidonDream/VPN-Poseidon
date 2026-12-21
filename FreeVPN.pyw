@@ -97,13 +97,7 @@ DEFAULT_SETTINGS = {
     "tray_hint_shown": False,
     "check_updates": True,    # look for a new version on GitHub, and install it by itself
     "update_tried": "",       # the version the last update installed (see App.install_update)
-    "transparency": "medium", # how see-through the window is (see TRANSPARENCY)
 }
-
-# "Window transparency" in Settings: how opaque the window is.
-TRANSPARENCY = {"solid": 1.0, "light": 0.95, "medium": 0.9, "strong": 0.82}
-TRANSPARENCY_NAMES = (("solid", "Solid"), ("light", "Light"), ("medium", "Medium"),
-                      ("strong", "Strong"))
 
 
 def load_settings() -> dict:
@@ -2456,9 +2450,6 @@ class App:
             self._run_in_background(lambda: set_autostart(True), "autostart_refresh")
         self._start_show_listener()
         self._start_tray()
-        # The window's transparency only sticks once the window is on the screen.
-        self.root.bind("<Map>", lambda e: e.widget is self.root and self._show_transparency(),
-                       add="+")
         if TRAY_ARG in sys.argv[1:] and self.tray is not None:
             self.root.withdraw()      # it was next to the clock when it updated: stay there
         if UPDATED_ARG in sys.argv[1:]:
@@ -2769,19 +2760,6 @@ class App:
         setting("Closing the window",
                 "The X button asks whether to keep Free VPN running in the background or to "
                 "quit. While it is minimized, the VPN stays on.")
-        setting("Window transparency",
-                "Lets what's behind Free VPN show through its window. \u201cSolid\u201d "
-                "turns it off.")
-        looks = ttk.Frame(settings_body, style="Inset.TFrame", padding=px(3))
-        looks.pack(anchor="w", pady=(px(4), px(2)))
-        self.transparency_buttons = {}
-        for column, (key, text) in enumerate(TRANSPARENCY_NAMES):
-            button = ttk.Button(looks, text=text, style="Seg.TButton", takefocus=False,
-                                command=lambda k=key: self.set_transparency(k))
-            button.grid(row=0, column=column, sticky="ew", ipadx=px(8))
-            looks.columnconfigure(column, weight=1, uniform="looks")
-            self.transparency_buttons[key] = button
-        self._show_transparency()
         self.check_updates_var = tk.BooleanVar(value=bool(self.settings["check_updates"]))
         setting("Update automatically",
                 "Looks for a new version of Free VPN on GitHub when it opens and twice a day, "
@@ -2827,22 +2805,6 @@ class App:
             for label in explanations:
                 label.configure(wraplength=max(inside - px(70), px(200)))
         main.bind("<Configure>", rewrap)
-
-    def set_transparency(self, key: str) -> None:
-        self.settings["transparency"] = key if key in TRANSPARENCY else "solid"
-        save_settings(self.settings)
-        self._show_transparency()
-
-    def _show_transparency(self) -> None:
-        key = self.settings.get("transparency")
-        if key not in TRANSPARENCY:
-            key = DEFAULT_SETTINGS["transparency"]
-        try:
-            self.root.attributes("-alpha", TRANSPARENCY[key])
-        except tk.TclError:
-            pass          # (a system that can't do see-through windows)
-        for k, button in self.transparency_buttons.items():
-            button.configure(style="SegOn.TButton" if k == key else "Seg.TButton")
 
     def set_theme(self, name: str) -> None:
         sk = self.skin

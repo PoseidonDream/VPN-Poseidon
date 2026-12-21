@@ -64,8 +64,7 @@ On iPhone everything goes through the VPN (Discord-only needs Android or Windows
   picked, e.g. Discord only (optional)
 - Updates itself: on Windows a new release installs by itself (after a 15-second
   warning; Settings > Update automatically), on Android it's a one-tap update
-- Light and dark theme, see-through window (Settings > Window transparency), sharp on
-  high-DPI screens
+- Light and dark theme, sharp on high-DPI screens
 
 ## Privacy, honestly
 
