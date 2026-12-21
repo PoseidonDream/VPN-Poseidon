@@ -148,14 +148,20 @@ On a computer, that page has a QR code: scan it with your phone to open it there
 
 UPDATES
 -------
-Free VPN looks for a new version when it opens and twice a day while it
-runs. When there is one, a blue bar appears at the top of the window: click
-"Update now". It downloads the new version, closes, and opens again by itself
-a few seconds later, and reconnects if you were connected. "What's new" shows
-what changed; "Not now" hides the bar until the next check.
+Free VPN updates itself. It looks for a new version when it opens and twice
+a day while it runs. When there is one, a blue bar at the top of the window
+counts down 15 seconds, then Free VPN installs it by itself: it closes, opens
+again a few seconds later, and reconnects if you were connected. If it was
+hidden next to the clock, it stays there and a pop-up says it was updated.
+"Update now" installs it straight away, "Not now" waits until the next check,
+and "What's new" shows what changed.
 
-Nothing is installed without your click. To stop the checks, switch off
-"Check for updates automatically" in Settings; "Check now" is right below it.
+If an update ever can't be installed, Free VPN says so and doesn't try that
+version again by itself: click "Update now" to try again.
+
+To install updates only when you choose, switch off "Update automatically" in
+Settings. Then Free VPN doesn't look for them by itself; "Check now", right
+below it, finds a new version and offers "Update now".
 
 Updates come only from the releases of this project on GitHub:
 https://github.com/PoseidonDream/VPN-Poseidon/releases

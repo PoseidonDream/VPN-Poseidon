@@ -50,7 +50,7 @@ if IS_WINDOWS:
     from ctypes import wintypes
 
 APP_NAME = "Free VPN"
-APP_VERSION = "1.6"
+APP_VERSION = "1.7"
 SERVER_LIST_URL = "https://www.vpngate.net/api/iphone/"
 VPNGATE_URL = "https://www.vpngate.net/en/"
 OPENVPN_DOWNLOAD_URL = "https://openvpn.net/community-downloads/"
@@ -95,7 +95,8 @@ DEFAULT_SETTINGS = {
     "tray": True,             # "Keep running" hides the window next to the clock
     "good_servers": [],       # servers that worked, most recent first ("host|ip")
     "tray_hint_shown": False,
-    "check_updates": True,    # look for a new version on GitHub
+    "check_updates": True,    # look for a new version on GitHub, and install it by itself
+    "update_tried": "",       # the version the last update installed (see App.install_update)
     "transparency": "medium", # how see-through the window is (see TRANSPARENCY)
 }
 
@@ -1155,7 +1156,8 @@ RELEASES_PAGE = f"https://github.com/{UPDATE_REPO}/releases/latest"
 UPDATE_CHECK_EVERY = 12 * 3600     # seconds between automatic checks while running
 UPDATE_FIRST_CHECK_MS = 8000       # first check, a few seconds after opening
 UPDATE_MAX_SIZE = 80 * 1024 * 1024
-UPDATED_ARG, RESUME_ARG = "--updated", "--resume"
+UPDATE_COUNTDOWN = 15              # seconds of warning before an automatic update installs
+UPDATED_ARG, RESUME_ARG, TRAY_ARG = "--updated", "--resume", "--in-tray"
 
 
 def parse_version(text: str) -> tuple:
@@ -2421,6 +2423,7 @@ class App:
         self.update: dict | None = None     # a newer version GitHub told us about
         self.update_busy = False
         self.update_job = None
+        self.countdown_job = None           # counting down to an automatic update
         self.resuming = RESUME_ARG in sys.argv[1:]   # restarted by an update while connected
         if self.resuming:
             self.auto_connect_pending = True
@@ -2456,11 +2459,22 @@ class App:
         # The window's transparency only sticks once the window is on the screen.
         self.root.bind("<Map>", lambda e: e.widget is self.root and self._show_transparency(),
                        add="+")
+        if TRAY_ARG in sys.argv[1:] and self.tray is not None:
+            self.root.withdraw()      # it was next to the clock when it updated: stay there
         if UPDATED_ARG in sys.argv[1:]:
-            self._log(f"Updated to version {APP_VERSION}")
-            self._show_update(f"Free VPN was updated to version {APP_VERSION}",
-                              "\u201cWhat's new\u201d shows what changed.", busy=False,
-                              offer=False)
+            tried = str(self.settings.get("update_tried") or "")
+            if is_newer(tried, APP_VERSION):
+                # The new file couldn't be put in place, so the old version started again.
+                self._log(f"Version {tried} couldn't be installed; this is still {APP_VERSION}")
+                self._show_update(f"Free VPN {tried} couldn't be installed",
+                                  f"You still have version {APP_VERSION}. Free VPN offers the "
+                                  "update again in a moment.", busy=False, offer=False)
+            else:
+                self._log(f"Updated to version {APP_VERSION}")
+                self._show_update(f"Free VPN was updated to version {APP_VERSION}",
+                                  "\u201cWhat's new\u201d shows what changed.", busy=False,
+                                  offer=False)
+                self._notify("Free VPN was updated", f"You now have version {APP_VERSION}.")
         self.update_job = self.root.after(UPDATE_FIRST_CHECK_MS, self._auto_check_update)
 
     # ---- layout -----------------------------------------------------------
@@ -2769,9 +2783,10 @@ class App:
             self.transparency_buttons[key] = button
         self._show_transparency()
         self.check_updates_var = tk.BooleanVar(value=bool(self.settings["check_updates"]))
-        setting("Check for updates automatically",
-                "Looks for a new version of Free VPN on GitHub when it opens and twice a day. "
-                "Nothing is installed until you press \u201cUpdate now\u201d.",
+        setting("Update automatically",
+                "Looks for a new version of Free VPN on GitHub when it opens and twice a day, "
+                f"and installs it by itself after a {UPDATE_COUNTDOWN}-second warning. Free VPN "
+                "closes for a few seconds, then opens again and reconnects.",
                 self.check_updates_var)
         version_row = ttk.Frame(settings_body)
         version_row.pack(fill="x", pady=(px(6), px(4)))
@@ -2914,16 +2929,50 @@ class App:
         if update is None:
             self.update_status.set("You have the newest version." if manual else "")
             return
-        self.update_status.set(f"Version {update['version']} is available (see above).")
-        first_time = self.update is None or self.update["version"] != update["version"]
+        version = update["version"]
+        self.update_status.set(f"Version {version} is available (see above).")
+        first_time = self.update is None or self.update["version"] != version
         self.update = update
-        self._show_update(f"Free VPN {update['version']} is available",
+        if self.countdown_job is not None:
+            return                    # already counting down to installing it
+        if not manual and version != self.settings.get("update_tried"):
+            # Install it by itself. Not a version that already failed to install,
+            # though, or it would try again at every start.
+            self._log(f"Update available: version {version}. It installs in "
+                      f"{UPDATE_COUNTDOWN} seconds.")
+            self._notify("Free VPN is updating", f"Version {version} installs in "
+                         f"{UPDATE_COUNTDOWN} seconds. Free VPN reconnects by itself.")
+            self._count_down_to_update(UPDATE_COUNTDOWN)
+            return
+        self._offer_update()
+        if first_time:
+            self._log(f"Update available: version {version}")
+            self._notify("Update available", f"Free VPN {version} is ready. Open "
+                         "Free VPN to update.")
+
+    def _offer_update(self) -> None:
+        self._show_update(f"Free VPN {self.update['version']} is available",
                           "Updating takes a few seconds. Free VPN restarts by itself and "
                           "reconnects if you're connected.", busy=False)
-        if first_time:
-            self._log(f"Update available: version {update['version']}")
-            self._notify("Update available", f"Free VPN {update['version']} is ready. Open "
-                         "Free VPN to update.")
+
+    def _count_down_to_update(self, seconds: int) -> None:
+        """The warning before an automatic update. At 0 it installs, unless
+        "Not now" (or "Update now") stopped the countdown first."""
+        self.countdown_job = None
+        if seconds <= 0:
+            self.install_update()
+            return
+        self._show_update(f"Free VPN {self.update['version']} installs in {seconds} second"
+                          + ("" if seconds == 1 else "s"),
+                          "Free VPN closes for a few seconds, then opens again and reconnects "
+                          "if you're connected. \u201cNot now\u201d waits until the next check.",
+                          busy=False)
+        self.countdown_job = self.root.after(1000, self._count_down_to_update, seconds - 1)
+
+    def _stop_countdown(self) -> None:
+        if self.countdown_job is not None:
+            self.root.after_cancel(self.countdown_job)
+            self.countdown_job = None
 
     def _show_update(self, title: str, text: str, busy: bool, offer: bool = True) -> None:
         """The blue banner. offer=False: just news (no "Update now"; "OK" closes it)."""
@@ -2941,10 +2990,12 @@ class App:
             self.update_banner.pack(fill="x", pady=(self.skin.px(10), 0), before=self.stack)
 
     def _hide_update(self) -> None:
+        self._stop_countdown()
         self.update_banner.pack_forget()
 
     def install_update(self) -> None:
         """Download the new version, then restart into it."""
+        self._stop_countdown()
         update = self.update
         if update is None or self.update_busy:
             return
@@ -2973,11 +3024,16 @@ class App:
         arguments = [UPDATED_ARG]
         if self.conn is not None or self.state in ("connected", "connecting", "waiting"):
             arguments.append(RESUME_ARG)          # reconnect after the restart
+        if self.tray is not None and self.root.state() == "withdrawn":
+            arguments.append(TRAY_ARG)            # stay next to the clock
         if getattr(sys, "frozen", False):
             program, args = target, subprocess.list2cmdline(arguments)
         else:
             program, args = gui_python(), subprocess.list2cmdline([target] + arguments)
         self._log(f"Installing version {update.get('version')} and restarting\u2026")
+        # Remembered so that if this doesn't work, it isn't tried again at every start.
+        self.settings["update_tried"] = update.get("version", "")
+        save_settings(self.settings)
         self._show_update(f"Installing Free VPN {update.get('version', '')}\u2026",
                           "Free VPN closes and opens again in a moment.", busy=True)
         try:
@@ -3067,6 +3123,9 @@ class App:
         self.settings["tray"] = bool(self.tray_var.get())
         self.settings["check_updates"] = bool(self.check_updates_var.get())
         save_settings(self.settings)
+        if not self.settings["check_updates"] and self.countdown_job is not None:
+            self._stop_countdown()            # switched off while counting down
+            self._offer_update()
 
     def _toggle_autostart(self) -> None:
         """The "Start Free VPN when Windows starts" switch."""
