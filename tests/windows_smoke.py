@@ -111,9 +111,9 @@ check("task: highest rights, this user, interactive", info.get("runlevel") == "H
 check("task: keeps running on battery, no time limit, normal priority",
       info.get("battery") == "False" and info.get("stopbattery") == "False" and
       info.get("limit") == "PT0S" and info.get("prio") == "5", out)
-check("task: starts this app minimized, 10 s after sign-in",
+check("task: starts this app right after sign-in",
       info.get("exe", "").lower() == pythonw.lower() and info.get("args") == f'"{APP}" --startup'
-      and info.get("delay") == "PT10S" and info.get("trigger") == "MSFT_TaskLogonTrigger", out)
+      and not info.get("delay") and info.get("trigger") == "MSFT_TaskLogonTrigger", out)
 code, out = mod.set_autostart(True)
 check("start with Windows: updating it again works", code == 0, out)
 code, out = mod.set_autostart(False)

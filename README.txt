@@ -63,13 +63,14 @@ open it again, so it picks up the new route.
 START WITH WINDOWS
 ------------------
 In the "Settings" tab, switch on "Start Free VPN when Windows starts".
-From then on Free VPN opens by itself, minimized on the taskbar, about 10
-seconds after you sign in. Windows doesn't ask for permission each time.
+From then on Free VPN opens by itself as soon as you sign in. Windows
+doesn't ask for permission each time.
 
 To have it connect by itself too, also switch on "Connect automatically when
 Free VPN opens". It uses the location and mode (Everything or Discord only)
-you picked last time. Right after sign-in it waits for the internet to come
-up before connecting.
+you picked last time: pick "Discord only" once, and it starts that way every
+time. Right after sign-in it waits for the internet to come up before
+connecting.
 
 If you open Free VPN again while it's already running (for example from
 "Start Free VPN.bat"), the window that's already running comes back instead
@@ -124,6 +125,8 @@ Tips
     Quick Connect prefers them: they count as 30 ms closer (the last 5 are
     remembered).
   * Click a column heading (Ping, Speed, ...) to sort by it.
+  * Settings > "Window transparency" makes the window see-through (Light,
+    Medium or Strong). "Solid" turns it off.
   * If a server doesn't work, the app tries the next one automatically (up to
     5). Volunteer servers come and go, so press "Refresh list" now and then.
   * The "Settings" tab (next to "Servers" and "Log") has the options, each

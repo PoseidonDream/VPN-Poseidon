@@ -96,7 +96,13 @@ DEFAULT_SETTINGS = {
     "good_servers": [],       # servers that worked, most recent first ("host|ip")
     "tray_hint_shown": False,
     "check_updates": True,    # look for a new version on GitHub
+    "transparency": "medium", # how see-through the window is (see TRANSPARENCY)
 }
+
+# "Window transparency" in Settings: how opaque the window is.
+TRANSPARENCY = {"solid": 1.0, "light": 0.95, "medium": 0.9, "strong": 0.82}
+TRANSPARENCY_NAMES = (("solid", "Solid"), ("light", "Light"), ("medium", "Medium"),
+                      ("strong", "Strong"))
 
 
 def load_settings() -> dict:
@@ -1013,12 +1019,11 @@ class SplitTunnel:
 # Free VPN needs administrator rights, and programs in the normal Startup
 # folder can't get those without asking every time. So it registers a Windows
 # Task Scheduler task instead: "when I sign in, start Free VPN with highest
-# privileges". That starts it minimized, without the permission question.
+# privileges". That opens it right after sign-in, without the permission question.
 # --------------------------------------------------------------------------
 
 AUTOSTART_TASK = "FreeVPN-Autostart"
 AUTOSTART_ARG = "--startup"       # tells the app it was started at sign-in
-AUTOSTART_DELAY = "PT10S"         # wait 10 seconds after sign-in (network comes up)
 STARTUP_LIST_RETRIES = 8          # at sign-in, retry the server list for up to ~2 minutes
 STARTUP_RETRY_MS = 15000
 
@@ -1064,13 +1069,12 @@ def autostart_task_xml(user: str, command: str, arguments: str, folder: str) -> 
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Starts {e(APP_NAME)} (minimized) when you sign in to Windows. Turn this off in {e(APP_NAME)}: Settings, "Start Free VPN when Windows starts".</Description>
+    <Description>Starts {e(APP_NAME)} when you sign in to Windows. Turn this off in {e(APP_NAME)}: Settings, "Start Free VPN when Windows starts".</Description>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>
       <Enabled>true</Enabled>
       <UserId>{e(user)}</UserId>
-      <Delay>{AUTOSTART_DELAY}</Delay>
     </LogonTrigger>
   </Triggers>
   <Principals>
@@ -2414,7 +2418,6 @@ class App:
         self._autostart_wanted = False
         self._show_server: socket.socket | None = None
         self.tray: TrayIcon | None = None
-        self.started_at_sign_in = AUTOSTART_ARG in sys.argv[1:]
         self.update: dict | None = None     # a newer version GitHub told us about
         self.update_busy = False
         self.update_job = None
@@ -2450,6 +2453,9 @@ class App:
             self._run_in_background(lambda: set_autostart(True), "autostart_refresh")
         self._start_show_listener()
         self._start_tray()
+        # The window's transparency only sticks once the window is on the screen.
+        self.root.bind("<Map>", lambda e: e.widget is self.root and self._show_transparency(),
+                       add="+")
         if UPDATED_ARG in sys.argv[1:]:
             self._log(f"Updated to version {APP_VERSION}")
             self._show_update(f"Free VPN was updated to version {APP_VERSION}",
@@ -2720,11 +2726,13 @@ class App:
 
         self.autostart_switch = setting(
             "Start Free VPN when Windows starts",
-            "Opens Free VPN minimized when you sign in, without the permission question.",
+            "Opens Free VPN as soon as you sign in, without the permission question. To "
+            "connect by itself too, also switch on the next one.",
             self.autostart_var, enabled=IS_WINDOWS, command=self._toggle_autostart, first=True)
         setting("Connect automatically when Free VPN opens",
-                "Connects to the best server for your location and mode (Everything or "
-                "Discord only) as soon as Free VPN opens.", self.auto_connect_var)
+                "Connects to the closest server, in the mode you picked last (Everything or "
+                "Discord only), as soon as Free VPN opens and the internet is up. Also when it "
+                "starts with Windows.", self.auto_connect_var)
         self.tray_switch = setting(
             "Hide next to the clock when kept running",
             "\u201cKeep running\u201d hides Free VPN in the icons next to the clock. Click the "
@@ -2747,6 +2755,19 @@ class App:
         setting("Closing the window",
                 "The X button asks whether to keep Free VPN running in the background or to "
                 "quit. While it is minimized, the VPN stays on.")
+        setting("Window transparency",
+                "Lets what's behind Free VPN show through its window. \u201cSolid\u201d "
+                "turns it off.")
+        looks = ttk.Frame(settings_body, style="Inset.TFrame", padding=px(3))
+        looks.pack(anchor="w", pady=(px(4), px(2)))
+        self.transparency_buttons = {}
+        for column, (key, text) in enumerate(TRANSPARENCY_NAMES):
+            button = ttk.Button(looks, text=text, style="Seg.TButton", takefocus=False,
+                                command=lambda k=key: self.set_transparency(k))
+            button.grid(row=0, column=column, sticky="ew", ipadx=px(8))
+            looks.columnconfigure(column, weight=1, uniform="looks")
+            self.transparency_buttons[key] = button
+        self._show_transparency()
         self.check_updates_var = tk.BooleanVar(value=bool(self.settings["check_updates"]))
         setting("Check for updates automatically",
                 "Looks for a new version of Free VPN on GitHub when it opens and twice a day. "
@@ -2791,6 +2812,22 @@ class App:
             for label in explanations:
                 label.configure(wraplength=max(inside - px(70), px(200)))
         main.bind("<Configure>", rewrap)
+
+    def set_transparency(self, key: str) -> None:
+        self.settings["transparency"] = key if key in TRANSPARENCY else "solid"
+        save_settings(self.settings)
+        self._show_transparency()
+
+    def _show_transparency(self) -> None:
+        key = self.settings.get("transparency")
+        if key not in TRANSPARENCY:
+            key = DEFAULT_SETTINGS["transparency"]
+        try:
+            self.root.attributes("-alpha", TRANSPARENCY[key])
+        except tk.TclError:
+            pass          # (a system that can't do see-through windows)
+        for k, button in self.transparency_buttons.items():
+            button.configure(style="SegOn.TButton" if k == key else "Seg.TButton")
 
     def set_theme(self, name: str) -> None:
         sk = self.skin
@@ -3116,8 +3153,6 @@ class App:
         if tray.start(files):
             self.tray = tray
             self._update_tray(*self._tray_look())
-            if self.started_at_sign_in and self.tray_var.get():
-                self.root.withdraw()      # started at sign-in: just the icon, no window
         else:
             self.tray_switch.state(["disabled"])
 
@@ -3177,13 +3212,15 @@ class App:
         else:
             self.root.iconify()       # on the taskbar; Alt+Tab brings it back
 
-    def _maybe_auto_connect(self, fresh: bool) -> None:
+    def _maybe_auto_connect(self, online: bool) -> None:
         """After the server list arrives: connect automatically, if that's on.
-        Right after sign-in the internet may not be up yet, so wait for a fresh
-        list (for up to about two minutes) before trying."""
+        Right after sign-in the internet may not be up yet, so wait until it is
+        (for up to about two minutes): the list downloads, or servers on the
+        saved list answer the ping (VPN Gate's website may be blocked or slow
+        while its servers work)."""
         if not self.auto_connect_pending or self.state != "idle":
             return
-        if not fresh and self._list_retries < STARTUP_LIST_RETRIES and not self.resuming:
+        if not online and self._list_retries < STARTUP_LIST_RETRIES and not self.resuming:
             self._list_retries += 1
             self.detail_var.set("Waiting for the internet before connecting…")
             self.root.after(STARTUP_RETRY_MS, self._retry_list)
@@ -3266,7 +3303,7 @@ class App:
                 self._fill_countries()
                 if self.state == "idle" and self.detail_var.get().startswith("Loading"):
                     self.detail_var.set("Pick a location and press the button to connect.")
-                self._maybe_auto_connect(fresh)
+                self._maybe_auto_connect(fresh or any(s.my_ping is not None for s in servers))
             else:
                 self.list_note.set("No server list")
                 self._log(f"Couldn't load the server list: {short_error(result)}")
@@ -3941,8 +3978,6 @@ def main() -> None:
             pass
         PROCESS_GUARD = ProcessGuard()
     root = tk.Tk()
-    if AUTOSTART_ARG in sys.argv[1:]:
-        root.iconify()            # started at sign-in: open minimized, on the taskbar
     app = App(root)
     root.report_callback_exception = app.report_error
     root.mainloop()

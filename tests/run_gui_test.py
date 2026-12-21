@@ -259,6 +259,16 @@ check("F settings saved", mod.load_settings()["country"] == mod.ANY_COUNTRY)
 app._set_hover_row("3"); root.update()
 check("row hover tag", "hover" in app.tree.item("3", "tags") and "hover" not in app.tree.item("2", "tags"))
 
+# W: window transparency (Settings)
+alpha = lambda: float(root.attributes("-alpha"))
+on = lambda key: str(app.transparency_buttons[key].cget("style")) == "SegOn.TButton"
+check("W see-through by default (Medium)", abs(alpha() - mod.TRANSPARENCY["medium"]) < 0.01 and on("medium"), alpha())
+app.set_transparency("strong")
+check("W Strong: more see-through, and saved", abs(alpha() - mod.TRANSPARENCY["strong"]) < 0.01 and on("strong") and mod.load_settings()["transparency"] == "strong", alpha())
+app.set_transparency("solid")
+check("W Solid turns it off", alpha() == 1.0 and on("solid") and not on("medium"), alpha())
+app.set_transparency("medium")
+
 # P: the closest servers first, by the ping from this computer (not VPN Gate's own number)
 app.disconnect(); pump(15, lambda: app.state == "idle"); pump(1)
 fake_pings = {app._key(s): 40 + 7 * i for i, s in enumerate(reversed(app.servers))}   # VPN Gate's last is closest here
@@ -335,9 +345,15 @@ app.show_tab("servers")
 d = scenario("autoconnect", all="ok")
 mod.STARTUP_RETRY_MS = 300
 app.auto_connect_pending = True; app._list_retries = 0
+for s in app.servers: s.my_ping = None       # no internet: the pings fail too
 app.events.put((0, "servers", (True, (app.servers, "Offline · showing the list saved", False, True))))
 check("K at sign-in with no internet yet: waits instead of connecting", pump(1.0, lambda: "Waiting for the internet" in app.detail_var.get()) and app.state == "idle" and runs(d) == 0)
 check("K ...then connects once the list downloads", pump(60, lambda: app.state == "connected") and app._list_retries >= 1 and not app.auto_connect_pending, f"retries={app._list_retries}")
+app.disconnect(); pump(15, lambda: app.state == "idle")
+for s in app.servers: s.my_ping = 50
+app.auto_connect_pending = True; app._list_retries = 0
+app.events.put((0, "servers", (True, (app.servers, "Offline · showing the list saved", False, True))))
+check("K ...or right away when VPN Gate's site can't be reached but its servers answer the ping", pump(15, lambda: app.state == "connected") and app._list_retries == 0, f"retries={app._list_retries}")
 app.disconnect(); pump(15, lambda: app.state == "idle")
 app.auto_connect_pending = True; app.quick_connect(); pump(15, lambda: app.state == "connected")
 check("K a manual connect cancels the pending auto-connect", not app.auto_connect_pending)
