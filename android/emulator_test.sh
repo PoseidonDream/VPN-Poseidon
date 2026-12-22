@@ -32,9 +32,42 @@ app_log() { adb logcat -d -s FreeVPN:* 2>/dev/null; }
 wait_for_log() {  # wait_for_log <seconds> <text>
   for _ in $(seq 1 "$1"); do app_log | grep -q "$2" && return 0; sleep 1; done; return 1
 }
-dump_ui() {  # what's on screen now, as $OUT/ui.xml
+read_ui() {
   adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
   adb pull /sdcard/ui.xml "$OUT/ui.xml" > /dev/null 2>&1
+}
+find_text() {  # the middle ("x y") of the first thing in ui.xml whose text or description is exactly $1
+  python3 - "$OUT/ui.xml" "$1" << 'EOF'
+import re, sys, xml.etree.ElementTree as ET
+for n in ET.parse(sys.argv[1]).iter("node"):
+    if sys.argv[2] in (n.get("text"), n.get("content-desc")):
+        x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds")))
+        print((x1 + x2) // 2, (y1 + y2) // 2)
+        break
+EOF
+}
+frozen_app() {  # the title of Android's "... isn't responding" pop-up, if one is on screen
+  python3 - "$OUT/ui.xml" << 'EOF'
+import sys, xml.etree.ElementTree as ET
+print(next((n.get("text") for n in ET.parse(sys.argv[1]).iter("node")
+            if (n.get("text") or "").endswith("t responding")), ""))
+EOF
+}
+dump_ui() {  # what's on screen now, as $OUT/ui.xml
+  read_ui
+  # On a slow test phone, the home screen or another app can freeze, and Android's pop-up about
+  # it covers Free VPN. Close it, as a person would. (Free VPN's own is a failure, see the end.)
+  local title xy
+  for _ in 1 2 3; do
+    title=$(frozen_app)
+    case "$title" in ""|"Free VPN "*) return ;; esac
+    xy=$(find_text "Close app")
+    [ -n "$xy" ] || return
+    note "closing a pop-up from the test phone: $title" >&2
+    adb shell input tap $xy
+    sleep 2
+    read_ui
+  done
 }
 screen() {  # the texts on screen right now, one per line
   dump_ui
@@ -51,15 +84,7 @@ wait_for_text() {  # wait_for_text <seconds> <text on screen>
 tap() {  # tap the first thing on screen whose text or description is exactly $1
   dump_ui
   local xy
-  xy=$(python3 - "$OUT/ui.xml" "$1" << 'EOF'
-import re, sys, xml.etree.ElementTree as ET
-for n in ET.parse(sys.argv[1]).iter("node"):
-    if sys.argv[2] in (n.get("text"), n.get("content-desc")):
-        x1, y1, x2, y2 = map(int, re.findall(r"\d+", n.get("bounds")))
-        print((x1 + x2) // 2, (y1 + y2) // 2)
-        break
-EOF
-)
+  xy=$(find_text "$1")
   if [ -n "$xy" ]; then adb shell input tap $xy; sleep 2; return 0; fi
   note "couldn't find \"$1\" on screen"; return 1
 }
@@ -173,6 +198,9 @@ if grep -A 2 "FATAL EXCEPTION" "$OUT/logcat.txt" | grep -q "Process: $PKG"; then
   fail "the app crashed:"; grep -B 2 -A 25 "Process: $PKG" "$OUT/logcat.txt" | head -60
 else
   pass "no crash"
+fi
+if grep -q "ANR in $PKG" "$OUT/logcat.txt"; then
+  fail "the app froze:"; grep -A 12 "ANR in $PKG" "$OUT/logcat.txt" | head -30
 fi
 if app_log | grep -q "lost track of the connection"; then
   note "Disconnect had to stop the engine's process (its service lost track of the connection)"
