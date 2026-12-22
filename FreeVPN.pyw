@@ -50,7 +50,7 @@ if IS_WINDOWS:
     from ctypes import wintypes
 
 APP_NAME = "Free VPN"
-APP_VERSION = "1.8"
+APP_VERSION = "1.9"
 SERVER_LIST_URL = "https://www.vpngate.net/api/iphone/"
 VPNGATE_URL = "https://www.vpngate.net/en/"
 OPENVPN_DOWNLOAD_URL = "https://openvpn.net/community-downloads/"
@@ -60,6 +60,12 @@ MAX_DOWNLOAD = 20 * 1024 * 1024   # refuse absurdly large responses
 CONNECT_TIMEOUT = 30      # seconds to wait for one server before moving on
 MAX_SERVERS_TO_TRY = 5    # how many servers "try the next one" attempts
 ANY_COUNTRY = "Closest server"
+# Countries that block Discord, or its voice calls: a server there can't open it either, so
+# "Discord only" leaves them out (_usable). Checked in December 2026. Blocked: Cambodia, China,
+# Iran, North Korea, Russia, Turkey. Voice blocked, or reports differ: Jordan, Oman, United
+# Arab Emirates. (Egypt, Nepal and the Philippines blocked it for a while; it's open again.)
+# The Android app has the same list (FreeVpn.kt).
+DISCORD_BLOCKED = frozenset("AE CN IR JO KH KP OM RU TR".split())
 READY_TEXT = "Press Connect, or pick a country on the map first."
 RECONNECT_DELAYS = (3, 15, 30, 60, 120)   # seconds to wait before each reconnect round
 GOOD_SERVERS_KEPT = 5     # how many servers that worked are remembered
@@ -3303,8 +3309,9 @@ class App:
         self.connect_sel_btn = ttk.Button(below, text="Connect to selected server",
                                           command=self.connect_selected)
         self.connect_sel_btn.pack(side="left")
-        ttk.Label(below, style="Muted.TLabel",
-                  text="or double-click a server").pack(side="left", padx=(px(10), 0))
+        self.sheet_note = tk.StringVar(value="or double-click a server")
+        ttk.Label(below, style="Muted.TLabel", textvariable=self.sheet_note
+                  ).pack(side="left", padx=(px(10), 0))
 
         log_box = ttk.Frame(log_view, style="Inset.TFrame", padding=px(10))
         log_box.pack(fill="both", expand=True)
@@ -3397,7 +3404,8 @@ class App:
                 f"to {MAX_SERVERS_TO_TRY} servers before giving up.", self.failover_var)
         setting("About \u201cDiscord only\u201d",
                 "Only Discord uses the VPN; games and everything else keep your normal "
-                "connection and IP address. If Discord was already open when you connected, "
+                "connection and IP address. Servers in countries that block Discord, such as "
+                "Russia and Turkey, aren't used. If Discord was already open when you connected, "
                 "quit it completely (also from the icons next to the clock) and reopen it.")
         setting("Closing the window",
                 "The X button asks whether to keep Free VPN running in the background or to "
@@ -3532,11 +3540,16 @@ class App:
         self.mode = self.settings["mode"] = mode
         save_settings(self.settings)
         self._show_mode()
-        if self.conn is not None and self.state in ("connecting", "connected", "reconnecting"):
-            # Already on a server: reconnect to it the new way.
-            server = self.conn.server
-            self._start([server] + [s for s in self._best_first(self.filtered)
-                                    if s is not server])
+        if self.last_server is not None and not self._usable([self.last_server]):
+            self.last_server = None        # so reconnecting doesn't go back to it
+        if self.servers:
+            self._fill_countries()
+        if self.state in ("connecting", "connected", "reconnecting"):
+            # Already on a server: reconnect to it the new way (or to the next best one, if
+            # Discord is blocked there).
+            now = [self.conn.server] if self.conn is not None else self.candidates[:1]
+            self._start(now + [s for s in self._best_first(self.filtered)
+                               if not now or s is not now[0]])
 
     def show_tab(self, key: str) -> None:
         """Show the map, or over it the sheet with "servers", "log" or "settings"."""
@@ -4140,9 +4153,21 @@ class App:
             return servers, note, fresh, measure
         self._run_in_background(work, "servers")
 
+    def _usable(self, servers: list[Server]) -> list[Server]:
+        """The servers this mode can use: for "Discord only", not those in a country that
+        blocks Discord."""
+        if self.mode != "discord":
+            return servers
+        return [s for s in servers if s.country_code.upper() not in DISCORD_BLOCKED]
+
     def _fill_countries(self) -> None:
+        servers = self._usable(self.servers)
+        hidden = len(self.servers) - len(servers)
+        self.sheet_note.set("or double-click a server" + (
+            f". {hidden} {'is' if hidden == 1 else 'are'} hidden: Discord is blocked there."
+            if hidden else ""))
         counts: dict[str, int] = {}
-        for s in self.servers:
+        for s in servers:
             counts[s.country] = counts.get(s.country, 0) + 1
         self.country_labels = {ANY_COUNTRY: ANY_COUNTRY}
         for country in sorted(counts, key=str.lower):
@@ -4153,12 +4178,19 @@ class App:
         self.country_var.set(label)
         self._apply_filter()
         places: dict[str, tuple] = {}
-        for s in self.servers:
+        for s in servers:
             _, ping, count = places.get(s.country_code, ("", None, 0))
             if s.my_ping is not None:
                 ping = s.my_ping if ping is None else min(ping, s.my_ping)
             places[s.country_code] = (s.country, ping, count + 1)
         self._show_place(places)
+        if self.state == "idle":
+            blocked = "Discord is blocked in "
+            if wanted not in counts and any(s.country == wanted for s in self.servers):
+                self.detail_var.set(f"{blocked}{with_article(wanted)}, so Free VPN uses "
+                                    "another country.")
+            elif self.detail_var.get().startswith(blocked):
+                self.detail_var.set(READY_TEXT)
 
     def _reload_servers(self) -> None:
         """The big button while there is no server list."""
@@ -4213,7 +4245,8 @@ class App:
 
     def _apply_filter(self) -> None:
         country = self._selected_country()
-        self.filtered = [s for s in self.servers if country in (ANY_COUNTRY, s.country)]
+        self.filtered = [s for s in self._usable(self.servers)
+                         if country in (ANY_COUNTRY, s.country)]
         self._render_table()
 
     def _sort_by(self, key: str) -> None:
@@ -4337,7 +4370,7 @@ class App:
     # ---- connecting ---------------------------------------------------------
 
     def quick_connect(self) -> None:
-        if not self.filtered:
+        if not self.servers:
             messagebox.showinfo(APP_NAME, "There are no servers to connect to yet. "
                                 "Open the Server list, press “Refresh list” and try again.",
                                 parent=self.root)
@@ -4371,12 +4404,18 @@ class App:
             self.reconnect_round = 0
         self.automatic = automatic
         self.session += 1
+        pool = self._usable(pool)
         self.candidates = pool[:MAX_SERVERS_TO_TRY] if self.failover_var.get() else pool[:1]
         self.attempt_no = 0
         old, self.conn = self.conn, None
         if old is not None:
             self._set_state("connecting", "Switching…", "Closing the old connection…")
             self._stop_in_background(old)
+        if not pool:
+            self._set_state("error", "No server for Discord", "Discord is blocked in the "
+                            "countries of all the servers on the list. Refresh the list, or "
+                            "try again later.")
+            return
         self._try_next()
 
     def _try_next(self) -> None:
@@ -4442,7 +4481,7 @@ class App:
 
     def _reconnect_now(self) -> None:
         self.reconnect_job = None
-        pool = self._best_first(self.filtered or self.servers)
+        pool = self._best_first(self.filtered or self._usable(self.servers))
         last = self.last_server
         if last is not None:
             same = [s for s in pool if self._key(s) == self._key(last)]

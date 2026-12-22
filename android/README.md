@@ -12,7 +12,8 @@ The Android app: Free VPN's own screens on top of the VPN engine of
   marked with a ★ and count as 30 ms closer.
 - **Everything** or **Discord only**. Discord only uses Android's per-app VPN: only
   the Discord app (`com.discord`) goes through the VPN, and everything else keeps the
-  normal connection.
+  normal connection. Servers in countries that block Discord (`DISCORD_BLOCKED` in
+  `FreeVpn.kt`, the same list as in `FreeVPN.pyw`) are hidden and never used in this mode.
 - Each connection is one profile holding up to 5 servers. The engine moves to the next
   one by itself if one doesn't answer, and reconnects after network changes. If a
   server refuses the connection (VPN Gate servers do when they're busy), the app moves

@@ -71,6 +71,17 @@ object FreeVpn {
     private const val CONNECT_TIMEOUT_SECONDS = 10
 
     /**
+     * Countries that block Discord, or its voice calls: a server there can't open it either, so
+     * "Discord only" leaves them out ([usable]). Same list as the Windows app (FreeVPN.pyw, which
+     * says why each one is on it).
+     */
+    val DISCORD_BLOCKED = setOf("AE", "CN", "IR", "JO", "KH", "KP", "OM", "RU", "TR")
+
+    /** The servers a mode can use: for Discord only, not those in a country that blocks Discord. */
+    fun usable(servers: List<VpnGateServer>, discordOnly: Boolean): List<VpnGateServer> =
+        if (discordOnly) servers.filter { it.countryCode !in DISCORD_BLOCKED } else servers
+
+    /**
      * The closest servers first, by the ping from this phone ([pings], from [Ping.measureAll];
      * one that worked before counts as [GOOD_SERVER_BONUS_MS] closer). Then those that didn't
      * answer: the ones that worked first (most recent first), then VPN Gate's own ranking.

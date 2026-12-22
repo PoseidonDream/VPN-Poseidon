@@ -61,6 +61,13 @@ The switch at the bottom, next to the Connect button, has two settings:
 You can flip the switch while connected; the app reconnects to the same
 server the other way.
 
+"Discord only" never uses a server in a country that blocks Discord or its
+voice calls, because Discord wouldn't work there either. Those servers are
+hidden while it is on: Cambodia, China, Iran, Jordan, North Korea, Oman,
+Russia, Turkey and the United Arab Emirates (checked in December 2026). In
+"Everything" you can still use them. If you were on one of them, flipping the
+switch to "Discord only" moves you to the closest other server.
+
 After connecting in "Discord only" for the first time, close Discord
 completely (also right-click its icon next to the clock and choose Quit) and
 open it again, so it picks up the new route.

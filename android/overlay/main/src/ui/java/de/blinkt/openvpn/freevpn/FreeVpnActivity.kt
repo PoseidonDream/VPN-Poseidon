@@ -122,6 +122,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     private var connectedSince = 0L
     private var autoConnectPending = false
     private var loading = false
+    private var listFresh = false
     private var downloadedApk: File? = null
     /** The servers that worked (★), read once per redraw of the list, not once per row. */
     private var goodKeys: Set<String> = emptySet()
@@ -289,7 +290,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
 
     private fun applyServers(list: List<VpnGateServer>, fresh: Boolean) {
         servers = list
-        listNote.text = if (fresh) "${list.size} servers" else "Saved list · couldn't refresh"
+        listFresh = fresh
         fillCountries()
         showServers()
         if (!isActive()) showState(level, "")     // "Loading…" -> "Pick a location…"
@@ -342,19 +343,30 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     private fun fillCountries() {
         val any = getString(R.string.freevpn_any_country)
         val labels = linkedMapOf(any to "")
-        for ((country, n) in servers.groupingBy { it.country }.eachCount().entries.sortedBy { it.key.lowercase() }) {
+        for ((country, n) in usable().groupingBy { it.country }.eachCount().entries.sortedBy { it.key.lowercase() }) {
             labels["$country ($n)"] = country
         }
         countryLabels = labels
         location.setSimpleItems(labels.keys.toTypedArray())
         val wanted = labels.entries.firstOrNull { it.value == settings.country }?.key
-        if (wanted == null) settings.country = ""
+        // Not on the list any more: forget it. (Only hidden for Discord only: keep it for Everything.)
+        if (wanted == null && servers.none { it.country == settings.country }) settings.country = ""
         location.setText(wanted ?: any, false)
+        val hidden = servers.size - usable().size
+        listNote.text = when {
+            !listFresh -> "Saved list · couldn't refresh"
+            hidden > 0 -> "${servers.size - hidden} servers · $hidden hidden (Discord blocked)"
+            else -> "${servers.size} servers"
+        }
     }
 
+    /** The servers the chosen mode can use (see [FreeVpn.usable]). */
+    private fun usable() = FreeVpn.usable(servers, settings.discordOnly)
+
+    /** The ones in the chosen country, or all if none is chosen (or it's hidden in this mode). */
     private fun filtered(): List<VpnGateServer> {
-        val country = settings.country
-        return if (country.isEmpty()) servers else servers.filter { it.country == country }
+        val all = usable()
+        return all.filter { it.country == settings.country }.ifEmpty { all }
     }
 
     private fun showServers() {
@@ -380,7 +392,7 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
     }
 
     private fun quickConnect() {
-        val pool = bestFirst(filtered().ifEmpty { servers })
+        val pool = bestFirst(filtered())
         if (pool.isEmpty()) {
             Toast.makeText(this, "No servers yet. Tap ⋮ > Refresh.", Toast.LENGTH_LONG).show()
             return
@@ -392,13 +404,19 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
         connect(listOf(server) + bestFirst(filtered()).filter { it != server })
     }
 
-    private fun connect(pool: List<VpnGateServer>, retry: Boolean = false) {
+    private fun connect(candidates: List<VpnGateServer>, retry: Boolean = false) {
+        val pool = FreeVpn.usable(candidates, settings.discordOnly)
         autoConnectPending = false
         if (!retry) {
             Attempt.refused = 0
             stopMovingOn()
         }
         if (settings.discordOnly && discordMissing()) return
+        if (pool.isEmpty()) {
+            if (isActive()) disconnect()
+            showFailure("No server for Discord", "Discord is blocked in the countries of all the servers on the list. Tap ⋮ > Refresh.")
+            return
+        }
         try {
             val profile = FreeVpn.buildProfile(FreeVpn.buildConfig(pool), settings.discordOnly)
             FreeVpn.install(this, profile, settings.startWithPhone)
@@ -458,9 +476,15 @@ class FreeVpnActivity : AppCompatActivity(), VpnStatus.StateListener {
             return
         }
         settings.discordOnly = discordOnly
-        val server = currentServer
+        if (servers.isNotEmpty()) {
+            fillCountries()
+            showServers()
+        }
+        val server = currentServer ?: Attempt.current
         if (isActive() && server != null) {
-            connectTo(server)          // reconnect to the same server, the new way
+            // Reconnect to the same server, the new way (or to the next best one, if Discord is
+            // blocked there: connect() leaves it out).
+            connectTo(server)
         } else {
             showState(level, "")
         }

@@ -317,6 +317,21 @@ pump(2)
 check("I ...and Discord-only was cleaned up anyway", any("Remove-DnsClientNrptRule" in c[-1] for c in commands if "-Command" in c) and mod.load_settings()["split_dirty"] is False and app._pending_stops == 0)
 app.reconnect_var.set(True)
 app.set_mode("all")
+# "Discord only" never uses a server in a country that blocks Discord
+def blocked(server): return server.country_code in mod.DISCORD_BLOCKED
+russia = next(s for s in app.servers if s.country_code == "RU")
+app._start([russia])
+check("I Everything can use a server in Russia", pump(25, lambda: app.state == "connected") and app.conn.server is russia)
+app.set_mode("discord")
+check("I switching to Discord only leaves Russia for another country", pump(25, lambda: app.state == "connected" and app.conn.discord_only) and not blocked(app.conn.server), app.status_var.get() + " | " + app.detail_var.get())
+check("I ...and none of the next servers is in a blocked country", len(app._usable(app.servers)) < len(app.servers) and not any(map(blocked, app.filtered + app.candidates + [app.last_server])))
+app.last_server = russia; app.set_mode("all"); pump(25, lambda: app.state == "connected"); app.last_server = russia
+d = scenario("discord-blocked", all="ok"); app._cancel_reconnect(); old = app.conn; app.conn = None; app._stop_in_background(old)
+app._schedule_reconnect("Connection lost"); app.set_mode("discord"); app._cancel_reconnect(); app._reconnect_now()
+check("I reconnecting in Discord only doesn't go back to Russia", pump(25, lambda: app.state == "connected") and not blocked(app.conn.server), app.status_var.get())
+app._start([russia])
+check("I only blocked servers: says so instead of connecting", pump(15, lambda: app._pending_stops == 0) and app.state == "error" and app.conn is None and "blocked" in app.detail_var.get(), app.detail_var.get())
+app.set_mode("all")
 
 # K: start with Windows, auto-connect, and "already running" -> show window
 import base64
