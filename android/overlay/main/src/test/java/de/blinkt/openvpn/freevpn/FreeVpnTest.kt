@@ -144,6 +144,15 @@ class FreeVpnTest {
     }
 
     @Test
+    fun discordOnlyLeavesOutCountriesThatBlockDiscord() {
+        assertEquals("JP", servers.first { it.country == "Japan" }.countryCode)
+        val (japan, russia, turkey) = listOf("JP", "RU", "TR").mapIndexed { i, code -> servers[i].copy(countryCode = code) }
+        val all = listOf(russia, japan, turkey)
+        assertEquals(listOf(japan), FreeVpn.usable(all, discordOnly = true))
+        assertEquals(all, FreeVpn.usable(all, discordOnly = false))
+    }
+
+    @Test
     fun closestServersComeFirst() {
         val (a, b, c, d) = servers.take(4)
         val pings = mapOf(a.key to 250, b.key to 60, c.key to 80)      // d didn't answer

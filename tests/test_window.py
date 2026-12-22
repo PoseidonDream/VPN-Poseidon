@@ -121,6 +121,33 @@ app._set_state("connecting", "Connecting…", "x"); pump(0.3)
 check("connecting: a dot moves along the line", chart.travel_job is not None and chart.path)
 app._set_state("idle", "Not connected", ""); pump(0.2)
 check("then it stops", chart.travel_job is None)
+
+# "Discord only" leaves out the countries that block Discord (Russia and the UAE have servers here).
+mod.SPLIT_SUPPORTED = True
+def listed(): return set(app.country_labels.values()) - {mod.ANY_COUNTRY}
+def rows(): return {app.tree.set(i, "country") for i in app.tree.get_children()}
+blocked = {"Russia", "United Arab Emirates"}
+app._pick_country("RU", False)
+check("Everything: a server in Russia can be chosen", app._selected_country() == "Russia" and {"RU", "AE"} <= set(chart.pins)
+      and blocked <= listed(), listed())
+app.set_mode("discord"); pump(0.4)
+check("Discord only: no dots, countries or servers where Discord is blocked", not {"RU", "AE"} & set(chart.pins)
+      and "JP" in chart.pins and not blocked & (listed() | rows()) and "Japan" in listed() & rows(), (listed(), rows()))
+check("it moves to the closest other server, and says why", app._selected_country() == mod.ANY_COUNTRY
+      and app.best.country_code not in mod.DISCORD_BLOCKED and app.place_var.get() == app.best.country
+      and "Discord is blocked in Russia" in app.detail_var.get(), app.detail_var.get())
+fits("with that explanation")
+app.show_tab("servers"); pump(0.3)
+check("the server list says how many are hidden", "2 are hidden" in app.sheet_note.get(), app.sheet_note.get())
+app.show_tab("map"); app._pick_country("RU", True)
+check("a blocked country can't be picked", app._selected_country() == mod.ANY_COUNTRY)
+app.set_mode("all"); pump(0.4)
+check("Everything: they're back, and so is the country chosen before", {"RU", "AE"} <= set(chart.pins) and blocked <= listed()
+      and app._selected_country() == "Russia" and app.sheet_note.get() == "or double-click a server"
+      and app.detail_var.get() == mod.READY_TEXT, app.detail_var.get())
+check("the list of blocked countries is the same in the Android app", set(open(os.path.join(
+    HERE, "..", "android/overlay/main/src/ui/java/de/blinkt/openvpn/freevpn/FreeVpn.kt"), encoding="utf-8").read()
+    .split("DISCORD_BLOCKED = setOf(")[1].split(")")[0].replace('"', "").split(", ")) == mod.DISCORD_BLOCKED)
 check("no errors along the way", not errors, errors)
 root.destroy()
 print("\n%d/%d passed" % (sum(results), len(results))); sys.exit(0 if all(results) else 1)

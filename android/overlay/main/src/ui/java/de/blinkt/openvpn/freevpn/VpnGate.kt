@@ -18,6 +18,7 @@ data class VpnGateServer(
     val score: Long,
     val speedBps: Long,
     val country: String,
+    val countryCode: String, // "JP"
     val sessions: Int,
     val config: String,
     val proto: String,       // "TCP" or "UDP"
@@ -179,6 +180,7 @@ object VpnGate {
                 score = col(row, "Score").toDoubleOrNull()?.toLong() ?: 0L,
                 speedBps = col(row, "Speed").toDoubleOrNull()?.toLong() ?: 0L,
                 country = cleanCountry(col(row, "CountryLong")),
+                countryCode = col(row, "CountryShort").uppercase(),
                 sessions = col(row, "NumVpnSessions").toDoubleOrNull()?.toInt() ?: 0,
                 config = config, proto = proto, remoteHost = remoteHost, port = port,
             ))
