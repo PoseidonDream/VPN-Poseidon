@@ -62,7 +62,8 @@ On iPhone everything goes through the VPN (Discord-only needs Android or Windows
   a country or a server yourself
 - On Windows: a world map with the ping to every country. Click a dot to choose it
 - **Everything** or **Discord only** (routes just Discord through the VPN, and never uses a
-  server in a country that blocks Discord, such as Russia or Turkey)
+  server in a country that blocks Discord, such as Russia or Turkey). On Windows it
+  checks that Discord answers, and goes on to the next server if it doesn't
 - Remembers the servers that worked (marked ★) and prefers them
 - Reconnects by itself if the connection drops
 - Icon next to the clock; the X button asks before closing

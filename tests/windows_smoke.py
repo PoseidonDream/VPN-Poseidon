@@ -8,6 +8,7 @@ import importlib.machinery
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,16 @@ def process_alive(pid):
 
 
 print(f"Python {sys.version.split()[0]} on {sys.platform}; admin: {mod.is_admin()}", flush=True)
+
+# ---- the real Discord answers the "does Discord answer?" check, and another website doesn't ----
+for site, want in (("discord.com", True), ("github.com", False)):
+    try:
+        ip = socket.getaddrinfo(site, 443, socket.AF_INET)[0][4][0]
+        got = mod.discord_answers(ip, 10)
+    except OSError as exc:
+        skip(f"the Discord check at {site}", exc)
+        continue
+    check(f"the Discord check at {site} says {want}", got is want, ip)
 check("running with administrator rights", mod.is_admin())
 
 # ---- who am I --------------------------------------------------------------

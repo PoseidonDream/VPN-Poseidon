@@ -47,11 +47,14 @@ mod.measure_pings([a, b, c, d])
 mod.measure_ping = real
 check("measure_pings fills in every server", [s.my_ping for s in (a, b, c, d)] == [250, 60, 80, None])
 
-def best_first(good):
-    app = types.SimpleNamespace(_good_keys=lambda: [mod.App._key(s) for s in good], _key=mod.App._key)
+def best_first(good, mode="all", no_discord=()):
+    app = types.SimpleNamespace(_good_keys=lambda: [mod.App._key(s) for s in good], _key=mod.App._key, mode=mode,
+                                _no_discord=lambda: {mod.App._key(s): when for when, s in enumerate(no_discord)})
     app._best_order = lambda: mod.App._best_order(app)
     return [s.host for s in mod.App._best_first(app, [a, b, c, d])]
 check("Connect: the closest first, those that didn't answer last", best_first([]) == list("bcad"), best_first([]))
 check("...one that worked before counts as 30 ms closer", best_first([c, a]) == list("cbad"), best_first([c, a]))
 check("...but not if it didn't answer this time", best_first([d])[-1] == "d", best_first([d]))
+check("Discord only: servers that couldn't reach Discord last, the longest ago first", best_first([b], "discord", [c, b]) == list("adcb"), best_first([b], "discord", [c, b]))
+check("...Everything doesn't mind", best_first([], "all", [c, b]) == list("bcad"))
 print("\n%d/%d passed" % (sum(results), len(results))); sys.exit(0 if all(results) else 1)

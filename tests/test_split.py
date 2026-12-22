@@ -55,7 +55,33 @@ def serve():
         n, t, e = mod.dns_question(data); asked.append((n, t))
         upstream.sendto(answer(data, ZONE.get(n, []) if t == 1 else []), addr)
 threading.Thread(target=serve, daemon=True).start()
+# ---- does Discord answer? (a pretend Discord, without the encryption) ----
+mod.ssl.SSLContext.wrap_socket = lambda self, sock, server_hostname=None: sock
 checker = socket.socket(); checker.bind(("127.0.0.1", 0)); checker.listen(5)
+JSON = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"url\": \"wss://gateway.discord.gg\"}"
+answers, requests = [JSON], []
+def discord():
+    while True:
+        try: c, _ = checker.accept()
+        except OSError: return
+        requests.append(c.recv(4096).decode())
+        text = answers.pop(0) if len(answers) > 1 else answers[0]
+        for part in (text[:20], text[20:]):        # in two pieces
+            if part: c.sendall(part.encode()); time.sleep(0.02)
+        c.close()
+threading.Thread(target=discord, daemon=True).start()
+mod.SPLIT_CHECK_PORT = checker.getsockname()[1]
+def discord_says(text):
+    answers[:] = [text]
+    try: return mod.discord_answers("127.0.0.1", 2)
+    except OSError as exc: return exc
+check("Discord's own answer counts", discord_says(JSON) is True and requests[-1].startswith("GET /api/") and "\r\nHost: discord.com\r\n" in requests[-1], requests[-1:])
+check("...also when Discord itself is down (another server won't help)", discord_says("HTTP/1.1 503 Service Unavailable\r\n\r\n") is True)
+for what, text in (("a block page", "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<h1>Blocked</h1>"), ("a redirect", "HTTP/1.1 302 Found\r\nLocation: http://blocked.example/\r\n\r\n"),
+                   ("Cloudflare refusing the server", "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\n\r\nno"), ("Discord refusing the server", "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\n\r\n{}"),
+                   ("a connection that closes without an answer", "")):
+    check("doesn't count: " + what, discord_says(text) is False)
+answers[:] = [JSON]
 commands = []
 def fake_run(args, timeout=30):
     commands.append(list(args))
@@ -63,8 +89,9 @@ def fake_run(args, timeout=30):
     return 0, ""
 mod.run_hidden = fake_run
 mod.SPLIT_DNS_SERVERS = ("127.0.0.1",); mod.SPLIT_DNS_PORT = upstream.getsockname()[1]
-free = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); free.bind(("127.0.0.1", 0)); mod.SPLIT_LISTEN_PORT = free.getsockname()[1]; free.close()
-mod.SPLIT_CHECK_PORT = checker.getsockname()[1]
+def free_port():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close(); return port
+mod.SPLIT_LISTEN_PORT = free_port()
 logs, checks = [], []
 st = mod.SplitTunnel(logs.append); st.on_check = checks.append
 ok, note = st.start("10.211.1.6")
@@ -114,4 +141,10 @@ check("no gateway -> clear failure", not ok and "gateway" in note)
 mod.run_hidden = fake_run; commands.clear(); st3 = mod.SplitTunnel(logs.append); st3.stopped = True
 ok, note = st3.start("10.1.1.1")
 check("cancelled during setup cleans up", not ok and sum("Remove-DnsClientNrptRule" in c[-1] for c in commands if "-Command" in c) >= 2)
+# a server that can't reach Discord, and one where only the first try goes wrong
+for want, texts in ((False, [""]), (True, ["", JSON])):
+    answers[:] = texts; mod.SPLIT_LISTEN_PORT = free_port(); checks.clear()
+    st4 = mod.SplitTunnel(logs.append); st4.on_check = checks.append; began = time.monotonic(); st4.start("10.1.1.1")
+    while not checks and time.monotonic() - began < 8: time.sleep(0.05)
+    st4.stop(); check("Discord check with answers %s: %s" % (["yes" if t else "no" for t in texts], want), checks == [want], checks)
 print("\n%d/%d passed" % (sum(results), len(results))); sys.exit(0 if all(results) else 1)
