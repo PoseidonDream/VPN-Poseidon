@@ -51,6 +51,8 @@ checker = socket.socket(); checker.bind(("127.0.0.1", 0)); checker.listen(5)
 free = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); free.bind(("127.0.0.1", 0)); RELAY = free.getsockname()[1]; free.close()
 mod.SPLIT_DNS_SERVERS = ("127.0.0.1",); mod.SPLIT_DNS_PORT = upstream.getsockname()[1]
 mod.SPLIT_LISTEN_PORT = RELAY; mod.SPLIT_CHECK_PORT = checker.getsockname()[1]
+no_discord = set()      # countries whose servers "can't reach Discord"
+mod.discord_answers = lambda ip, timeout=5: app.conn.server.country_code not in no_discord
 def run_config(d, n): return open(os.path.join(d, "run%d" % n)).read()
 def check(name, cond, extra=""):
     results.append((name, bool(cond))); print(("PASS " if cond else "FAIL ") + name, extra, flush=True)
@@ -329,6 +331,28 @@ app.last_server = russia; app.set_mode("all"); pump(25, lambda: app.state == "co
 d = scenario("discord-blocked", all="ok"); app._cancel_reconnect(); old = app.conn; app.conn = None; app._stop_in_background(old)
 app._schedule_reconnect("Connection lost"); app.set_mode("discord"); app._cancel_reconnect(); app._reconnect_now()
 check("I reconnecting in Discord only doesn't go back to Russia", pump(25, lambda: app.state == "connected") and not blocked(app.conn.server), app.status_var.get())
+# a server that can't reach Discord: on to the next one by itself
+app.disconnect(); pump(15, lambda: app.state == "idle" and app._pending_stops == 0)
+def first(code): return next(s for s in app.servers if s.country_code == code)
+america, japan = first("US"), first("JP")
+no_discord.add("US"); app._start([america, japan]); seen = []
+check("I Discord doesn't answer through a server: moves on to the next one", pump(30, lambda: (seen.append((app.state, app.detail_var.get())), app.state == "connected")[1]) and app.conn.server is japan and "Only Discord" in app.detail_var.get(), app.detail_var.get())
+check("I ...says so, and never says connected before that", any("didn't answer through this server. Trying the next" in t for _, t in seen) and all(t.startswith("Only Discord") for s, t in seen if s == "connected"))
+check("I ...remembers it: tried last, and no longer a server that worked", app._best_first(app.filtered)[-1] is america and not app._is_good(america) and app._is_good(japan) and list(mod.load_settings()["no_discord"]) == [app._key(america)])
+app.mode = "all"; check("I ...but only for Discord only", app._best_first(app.filtered)[-1] is not america); app.mode = "discord"
+app._start([america])
+check("I no other server left: stays connected, and warns", pump(25, lambda: app.state == "connected") and app.conn.server is america and "Discord didn't answer" in app.detail_var.get(), app.detail_var.get())
+check("I ...reconnecting won't go back to it", app.last_server is None and not app._is_good(america))
+no_discord.clear(); app._start([america, japan])
+check("I when it works again, it counts again", pump(25, lambda: app.state == "connected") and app.conn.server is america and app._is_good(america) and not app._no_discord())
+app.settings["no_discord"] = {app._key(japan): time.time() - 25 * 3600, "x|y": "junk", app._key(russia): time.time()}
+check("I ...and it's forgotten after a day", list(app._no_discord()) == [app._key(russia)]); app.settings["no_discord"] = {}
+# an old Discord-only DNS rule (after a power cut) is taken out before connecting adds the new one
+app.disconnect(); pump(15, lambda: app.state == "idle" and app._pending_stops == 0)
+d = scenario("tidy", all="ok"); app._tidying = True; app._start([japan]); pump(1.5)
+check("I connecting waits while an old DNS rule is taken out", runs(d) == 0 and app.conn is None and app.state == "connecting", app.state)
+app.events.put((0, "tidied", (True, (0, ""))))
+check("I ...then connects", pump(25, lambda: app.state == "connected") and runs(d) == 1)
 app._start([russia])
 check("I only blocked servers: says so instead of connecting", pump(15, lambda: app._pending_stops == 0) and app.state == "error" and app.conn is None and "blocked" in app.detail_var.get(), app.detail_var.get())
 app.set_mode("all")

@@ -26,6 +26,7 @@ import re
 import secrets
 import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -50,7 +51,7 @@ if IS_WINDOWS:
     from ctypes import wintypes
 
 APP_NAME = "Free VPN"
-APP_VERSION = "1.9"
+APP_VERSION = "1.9.1"
 SERVER_LIST_URL = "https://www.vpngate.net/api/iphone/"
 VPNGATE_URL = "https://www.vpngate.net/en/"
 OPENVPN_DOWNLOAD_URL = "https://openvpn.net/community-downloads/"
@@ -71,6 +72,7 @@ RECONNECT_DELAYS = (3, 15, 30, 60, 120)   # seconds to wait before each reconnec
 GOOD_SERVERS_KEPT = 5     # how many servers that worked are remembered
 PING_TIMEOUT = 1.5        # seconds; a server slower than this counts as not answering
 GOOD_SERVER_BONUS_MS = 30 # a server that worked before counts as this much closer
+NO_DISCORD_HOURS = 24     # how long a server that couldn't reach Discord is tried last
 
 
 # --------------------------------------------------------------------------
@@ -101,6 +103,7 @@ DEFAULT_SETTINGS = {
     "auto_reconnect": True,   # reconnect by itself if the connection drops
     "tray": True,             # "Keep running" hides the window next to the clock
     "good_servers": [],       # servers that worked, most recent first ("host|ip")
+    "no_discord": {},         # servers that couldn't reach Discord: {"host|ip": when}
     "tray_hint_shown": False,
     "check_updates": True,    # look for a new version on GitHub, and install it by itself
     "update_tried": "",       # the version the last update installed (see App.install_update)
@@ -546,6 +549,8 @@ class VpnConnection:
         self.discord_only = discord_only
         self.gateway: str | None = None     # the VPN's gateway, read from OpenVPN's log
         self.split: SplitTunnel | None = None
+        self.split_note: str | None = None  # Discord-only mode is set up (see SplitTunnel.start)
+        self.discord_ok: bool | None = None # could Discord be reached through this server?
         self.workdir = tempfile.mkdtemp(prefix="freevpn-")
         self.mgmt_port = free_local_port()
         self.mgmt_password = secrets.token_hex(16)
@@ -736,6 +741,34 @@ def parse_gateway(push_reply: str) -> str | None:
         return None
 
 
+def discord_answers(ip: str, timeout: float = 5) -> bool:
+    """Does Discord itself answer at this address? Asks its API something harmless. Being able
+    to connect isn't enough: some networks let you connect and then block or replace the answer.
+    The certificate isn't checked, because Windows only fetches some root certificates when a
+    browser needs them; nothing private is sent, and the answer is only used for this check."""
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    reply, end = b"", time.monotonic() + timeout
+    with socket.create_connection((ip, SPLIT_CHECK_PORT), timeout=timeout) as raw:
+        with context.wrap_socket(raw, server_hostname="discord.com") as s:
+            s.sendall((f"GET /api/v10/gateway HTTP/1.1\r\nHost: discord.com\r\n"
+                       f"User-Agent: {USER_AGENT}\r\nConnection: close\r\n\r\n").encode("ascii"))
+            while b"\r\n\r\n" not in reply and len(reply) < 65536 and time.monotonic() < end:
+                part = s.recv(4096)
+                if not part:
+                    break
+                reply += part
+    found = re.match(rb"HTTP/1\.[01] (\d{3})", reply)
+    if not found:
+        return False
+    status = int(found.group(1))
+    if status >= 500:
+        return True              # Discord has a problem itself: another server won't help
+    # Its API answers in JSON. A web page is a block page; 429 means it blocks this server.
+    return status != 429 and re.search(rb"(?i)\r\ncontent-type: *application/json", reply) is not None
+
+
 def is_discord_name(name: str) -> bool:
     return any(name == d or name.endswith("." + d) for d in DISCORD_DOMAINS)
 
@@ -921,28 +954,38 @@ class SplitTunnel:
                  f"Discord-only: couldn't route {ip} ({code}): {output}")
 
     def _warm_up(self) -> None:
-        for i, name in enumerate(DISCORD_WARMUP):
+        ok = self._reaches_discord()
+        self.log("Discord-only: Discord answered through the VPN" if ok else
+                 "Discord-only: Discord did NOT answer through the VPN")
+        if not self.stopped:
+            self.on_check(ok)
+        for name in DISCORD_WARMUP:
             if self.stopped:
                 return
-            reply = self._ask_upstream(dns_query(name))
-            addresses = dns_addresses(reply) if reply else []
-            for ip in addresses:
-                self.route(ip)
-            if i == 0:
-                ok = self._can_connect(addresses)
-                self.log("Discord-only: Discord answered through the VPN" if ok else
-                         "Discord-only: Discord did NOT answer through the VPN")
-                if not self.stopped:
-                    self.on_check(ok)
+            self._look_up(name)
 
-    @staticmethod
-    def _can_connect(addresses: list) -> bool:
-        for ip in addresses[:3]:
-            try:
-                socket.create_connection((ip, SPLIT_CHECK_PORT), timeout=6).close()
-                return True
-            except OSError:
-                continue
+    def _look_up(self, name: str) -> list:
+        """The addresses of one of Discord's names, now routed through the VPN."""
+        reply = self._ask_upstream(dns_query(name))
+        addresses = dns_addresses(reply) if reply else []
+        for ip in addresses:
+            self.route(ip)
+        return addresses
+
+    def _reaches_discord(self) -> bool:
+        """Can Discord be reached through this server? Asks again once, unless the first try
+        already took long: the first packets through a new connection can get lost."""
+        began = time.monotonic()
+        for _ in range(2):
+            for ip in self._look_up("discord.com")[:2]:
+                try:
+                    if discord_answers(ip):
+                        return True
+                except (OSError, ValueError):
+                    pass
+            if self.stopped or time.monotonic() - began > 6:
+                break
+            time.sleep(1)
         return False
 
     # ---- the DNS relay ----
@@ -3028,6 +3071,7 @@ class App:
         self.attempt_started = 0.0
         self.connected_at = 0.0
         self._pending_stops = 0            # old openvpn processes still closing
+        self._tidying = False              # taking out an old Discord-only DNS rule
         self.mode = self.settings.get("mode", "all")   # "all" or "discord"
         if self.mode not in ("all", "discord") or not SPLIT_SUPPORTED:
             self.mode = "all"
@@ -3072,6 +3116,7 @@ class App:
         if SPLIT_SUPPORTED and self.settings.get("split_dirty"):
             # Free VPN was killed (or the PC lost power) while Discord-only mode
             # was on. Take its DNS rule out again, or Discord can't be looked up.
+            self._tidying = True           # connecting waits: this would remove its rule too
             self._run_in_background(remove_discord_dns_rule, "tidied")
         if IS_WINDOWS and self.settings.get("autostart"):
             # Keep the sign-in task pointing at this copy, in case the folder was
@@ -3400,7 +3445,8 @@ class App:
                 "which sites you visit. Used in \u201cEverything\u201d mode.",
                 self.dns_var, enabled=IS_WINDOWS)
         setting("Try the next server if one fails",
-                "Volunteer servers are often busy or offline. With this on, Free VPN tries up "
+                "Volunteer servers are often busy or offline, and some can't reach Discord. "
+                "With this on, Free VPN tries up "
                 f"to {MAX_SERVERS_TO_TRY} servers before giving up.", self.failover_var)
         setting("About \u201cDiscord only\u201d",
                 "Only Discord uses the VPN; games and everything else keep your normal "
@@ -4051,6 +4097,7 @@ class App:
             if then is not None:
                 then()
         elif kind == "tidied":
+            self._tidying = False
             if not (self.conn and self.conn.split):
                 self._clear_split_flag()
         elif kind == "servers":
@@ -4350,17 +4397,37 @@ class App:
             save_settings(self.settings)
             self._render_table()
 
+    def _no_discord(self) -> dict:
+        """The servers that couldn't reach Discord in the last NO_DISCORD_HOURS."""
+        saved = self.settings.get("no_discord")
+        since = time.time() - NO_DISCORD_HOURS * 3600
+        return {k: t for k, t in (saved.items() if isinstance(saved, dict) else ())
+                if isinstance(t, (int, float)) and since < t <= time.time()}
+
+    def _set_no_discord(self, server: Server, failed: bool) -> None:
+        servers = self._no_discord()
+        if failed or self._key(server) in servers:
+            servers.pop(self._key(server), None)
+            if failed:
+                servers[self._key(server)] = time.time()
+            self.settings["no_discord"] = servers
+            save_settings(self.settings)
+            self._render_table()
+
     def _best_first(self, servers: list) -> list:
         """The closest servers first, by the ping from this computer (one that worked
         before counts as GOOD_SERVER_BONUS_MS closer). Then those that didn't answer:
         the ones that worked before first (most recent first), then VPN Gate's own
-        quality score."""
+        quality score. For "Discord only", those that couldn't reach Discord come last."""
         return sorted(servers, key=self._best_order())
 
     def _best_order(self):
         rank = {key: i for i, key in enumerate(self._good_keys())}
+        no_discord = self._no_discord() if self.mode == "discord" else {}
 
         def order(s: Server) -> tuple:
+            if self._key(s) in no_discord:
+                return (10 ** 7, no_discord[self._key(s)])      # the longest ago first
             r = rank.get(self._key(s))
             if s.my_ping is None:
                 return (10 ** 6 + (len(rank) if r is None else r), -s.score)
@@ -4421,8 +4488,10 @@ class App:
     def _try_next(self) -> None:
         if not self.candidates:
             return
-        if self._pending_stops:
+        if self._pending_stops or self._tidying:
             # Wait until the previous openvpn has let go of the network adapter.
+            if self.state != "connecting":
+                self._set_state("connecting", "Connecting…", "Getting ready…")
             session = self.session
             self.root.after(200, lambda: session == self.session and self._try_next())
             return
@@ -4450,14 +4519,18 @@ class App:
         self._set_state("connecting", "Reconnecting\u2026" if self.automatic else "Connecting\u2026",
                         f"{server.country}{known}{attempt}")
 
-    def _connected(self, server: Server, detail: str) -> None:
-        """The connection is fully up."""
+    def _connected(self, server: Server, detail: str, works: bool = True) -> None:
+        """The connection is fully up. `works` is False if Discord can't be reached with it."""
         was_automatic = self.automatic and self.reconnect_round > 0
         self.keep_trying = True
         self.automatic = False
         self.reconnect_round = 0
-        self.last_server = server
-        self._remember(server)
+        self.candidates = []
+        self.last_server = server if works else None      # reconnecting goes back to it
+        if works:
+            self._remember(server)
+        else:
+            self._forget(server)
         self._set_state("connected", "Connected", detail)
         self._check_ip()
         if was_automatic:
@@ -4500,16 +4573,14 @@ class App:
         server = self.conn.server
         country = with_article(server.country)
         if kind == "connected":
-            self.candidates = []
             if self.conn.discord_only and self.conn.split is None:
-                self._begin_discord_only(self.conn)     # "discord_ready" follows
+                self._begin_discord_only(self.conn)     # both "discord_..." events follow
                 return
             if self.conn.discord_only:
                 self.conn.split.refresh(self.conn.gateway)
-                detail = (f"Only Discord goes through {country}. Everything else "
-                          "uses your normal connection.")
-            else:
-                detail = f"Your internet now goes through {country}."
+                self._discord_checked(self.conn)        # (it may still be checking)
+                return
+            detail = f"Your internet now goes through {country}."
             if value == "with errors":
                 detail += " OpenVPN reported a setup problem; see the Log."
             self._connected(server, detail)
@@ -4518,15 +4589,12 @@ class App:
             if not worked:
                 self._attempt_failed("Discord-only mode couldn't be set up: " + note, local=True)
                 return
-            detail = (f"Only Discord goes through {country}. Everything else uses "
-                      "your normal connection.")
-            if note == "dns":
-                detail = "Connected, but a Windows setting couldn't be changed. See the Log."
-            self._connected(server, detail)
-        elif kind == "discord_check" and self.state == "connected":
-            if not value:
-                self.detail_var.set("Connected, but Discord didn't answer through this "
-                                    "server. Try another server.")
+            self.conn.split_note = note
+            self.detail_var.set("Checking that Discord answers…")
+            self._discord_checked(self.conn)
+        elif kind == "discord_check" and self.state == "connecting":
+            self.conn.discord_ok = value
+            self._discord_checked(self.conn)
         elif kind == "reconnecting" and self.state == "connected":
             self._set_state("reconnecting", "Reconnecting…",
                             "The connection dropped. Trying to get it back…")
@@ -4551,6 +4619,25 @@ class App:
                     self._set_state("error", "Disconnected", "The connection to the server "
                                     "was lost. Press Connect to try again.")
                     self._check_ip()
+
+    def _discord_checked(self, conn: VpnConnection) -> None:
+        """Once Discord-only mode is set up and Discord was tried (the two can finish in any
+        order): connected, or on to the next server if this one can't reach Discord."""
+        if conn.split_note is None or conn.discord_ok is None:
+            return
+        server = conn.server
+        self._set_no_discord(server, not conn.discord_ok)
+        if conn.discord_ok:
+            detail = (f"Only Discord goes through {with_article(server.country)}. Everything "
+                      "else uses your normal connection.")
+            if conn.split_note == "dns":
+                detail = "Connected, but a Windows setting couldn't be changed. See the Log."
+            self._connected(server, detail)
+        elif self.candidates:
+            self._attempt_failed("Discord didn't answer through this server.")
+        else:
+            self._connected(server, "Connected, but Discord didn't answer through this "
+                            "server. Try another country.", works=False)
 
     def _attempt_failed(self, reason: str, local: bool = False,
                         already_stopped: bool = False, server: Server | None = None) -> None:

@@ -68,6 +68,11 @@ Russia, Turkey and the United Arab Emirates (checked in December 2026). In
 "Everything" you can still use them. If you were on one of them, flipping the
 switch to "Discord only" moves you to the closest other server.
 
+Some servers connect fine but can't reach Discord. Before it says "Connected",
+"Discord only" asks Discord for an answer through the server. If there is
+none, it goes on to the next server by itself, and tries that one last for a
+day.
+
 After connecting in "Discord only" for the first time, close Discord
 completely (also right-click its icon next to the clock and choose Quit) and
 open it again, so it picks up the new route.
@@ -208,7 +213,8 @@ Connected, but websites don't load ("Everything" mode)
 "Discord only" is on, but Discord doesn't load or voice doesn't connect
     1. Close Discord completely (also from the icons next to the clock) and
        open it again.
-    2. Try another server: double-click a different one in the list.
+    2. Try another country, for example Japan: click the country's name next
+       to the flag, at the bottom.
     3. If it still fails, open "Log", click "Copy log", and send it to
        whoever is helping you. The lines that start with "Discord-only:"
        show what was set up.
