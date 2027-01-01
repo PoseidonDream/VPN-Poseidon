@@ -1,0 +1,54 @@
+name: Server page
+
+# Every hour: make Free VPN's download site (phone/make_server_page.py): the
+# download page for Android, iPhone and Windows, and the server list for iPhone
+# from VPN Gate's current list. Published on GitHub Pages:
+# https://poseidondream.github.io/VPN-Poseidon/
+on:
+  schedule:
+    - cron: "17 * * * *"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: write     # for "Keep the hourly run on"
+
+concurrency:
+  group: server-page
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make the site
+        env:
+          GITHUB_TOKEN: ${{ github.token }}   # to ask GitHub for the latest release's version and size
+        run: |
+          python3 -m pip install --quiet --target phone segno==1.6.6 ||
+            echo "::warning::Couldn't install segno, so the page has no QR code this time."
+          python3 -I phone/make_server_page.py site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+      # GitHub switches hourly runs off when a project has had no changes for 60 days.
+      # Switching this one on again starts those 60 days over.
+      - name: Keep the hourly run on
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/server-page.yml/enable"
