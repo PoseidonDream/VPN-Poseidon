@@ -1,0 +1,49 @@
+name: Build the Android app
+
+# Builds Free VPN for Android from android/ (see android/README.md). Only runs when started by hand.
+# The result is signed with a throwaway key.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the VPN engine (OpenVPN for Android) at the tested version
+        run: |
+          commit=$(cat android/ENGINE_COMMIT)
+          git init -q engine
+          cd engine
+          git remote add origin https://github.com/schwabe/ics-openvpn.git
+          git fetch -q --depth 1 origin "$commit"
+          git checkout -q FETCH_HEAD
+          git submodule update --init --recursive --depth 1 || git submodule update --init --recursive
+
+      - name: Add Free VPN to it
+        run: python3 android/apply_overlay.py engine android/overlay android/VERSION
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: "25"
+          distribution: temurin
+
+      - uses: android-actions/setup-android@v4
+
+      - name: Build FreeVPN.apk
+        working-directory: engine
+        run: |
+          mkdir -p ~/.gradle
+          echo "org.gradle.jvmargs=-Xmx4096M" >> ~/.gradle/gradle.properties
+          echo "icsopenvpnDebugSign=true" >> ~/.gradle/gradle.properties
+          bash ../android/gradle.sh assembleUiOvpn2Release
+          cp "$(find main/build/outputs/apk -name '*universal*release*.apk' | head -1)" ../FreeVPN.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FreeVPN-android
+          path: FreeVPN.apk

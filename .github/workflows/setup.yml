@@ -1,0 +1,35 @@
+name: Set up the files and the download
+on:
+  push:
+    paths: [".github/workflows/setup.yml"]
+permissions:
+  contents: write
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      OLD: PoseidonDream/VPN-Poseidon
+    steps:
+      - uses: actions/checkout@v4
+      - name: Put the files in place
+        run: |
+          echo "44ddc2d885f51fa7ad58fb7b0c147c1fbd2a22a91d2e0a07a0ff2a6cb0547a89  copy.tgz" | sha256sum -c
+          tar xzf copy.tgz
+          git rm -q --cached copy.tgz && rm copy.tgz
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Free VPN: download page, guide and the Android app's source"
+          git push
+      - name: Put up the download
+        run: |
+          mkdir /tmp/r && cd /tmp/r
+          gh release download v1.11.1 -R "$OLD" -p FreeVPN.exe -p FreeVPN.apk
+          echo "2baf6fbe9e0006020d4eb0792c1e1a976aeabe2e69b4d2c8a2b9ccde7b493af0  FreeVPN.exe" > sums
+          echo "998d42b7e79c7eec93c51aa393cbae0a5df183433d135b0f5ee8ff0fb2ea2f29  FreeVPN.apk" >> sums
+          sha256sum -c sums
+          cat > notes.md <<'N'
+          **Windows:** first install OpenVPN (free, no account needed): **[download OpenVPN](https://openvpn.net/community-downloads/)** and pick the Windows 64-bit installer. Then download **FreeVPN.exe**. **Android:** open https://poseidondream.github.io/VPN-Poseidon/ on your phone and tap *Download for Android* (the page shows each install step), or download **FreeVPN.apk** below; its source is in [`android/`](https://github.com/PoseidonDream/VPN-Poseidon/tree/main/android). **iPhone:** the same page has the steps. **Already have Free VPN?** On Windows, version 1.7 and later install updates by themselves (older versions: click *Update now*). On Android, tap *Update now*. Tested on Windows and Android before this release was made.
+          N
+          gh release create v1.11.1 FreeVPN.exe FreeVPN.apk -R "$GITHUB_REPOSITORY" --target main --title "Free VPN v1.11.1" --notes-file notes.md --latest
