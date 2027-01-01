@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item android:id="@+id/freevpn_menu_refresh" android:title="@string/freevpn_refresh" app:showAsAction="never" />
+    <item android:id="@+id/freevpn_menu_settings" android:title="@string/freevpn_settings" app:showAsAction="never" />
+    <item android:id="@+id/freevpn_menu_log" android:title="@string/freevpn_log" app:showAsAction="never" />
+    <item android:id="@+id/freevpn_menu_advanced" android:title="@string/freevpn_advanced" app:showAsAction="never" />
+</menu>

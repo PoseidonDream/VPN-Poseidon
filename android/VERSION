@@ -1,0 +1,2 @@
+# The version of the Android app in this folder. apply_overlay.py reads it.
+APP_VERSION = "1.11.1"
